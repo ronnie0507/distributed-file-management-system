@@ -1,0 +1,368 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { FirebaseError } from "firebase/app";
+import {
+  createUserWithEmailAndPassword,
+  deleteUser,
+  onAuthStateChanged,
+  signInWithEmailAndPassword,
+  signOut as firebaseSignOut,
+  type User as FirebaseUser,
+} from "firebase/auth";
+import {
+  ApiError,
+  exchangeFirebaseToken,
+  logoutDfms,
+  registerFirebaseAccount,
+  type DfmsUser,
+} from "../lib/api";
+import {
+  applyAuthPersistence,
+  firebaseApp,
+  firebaseAuth,
+  isFirebaseConfigured,
+} from "../lib/firebase";
+
+type AuthStatus = "initializing" | "authenticated" | "unauthenticated";
+
+interface AuthContextValue {
+  status: AuthStatus;
+  user: DfmsUser | null;
+  accessToken: string | null;
+  signIn: (
+    email: string,
+    password: string,
+    rememberMe: boolean,
+  ) => Promise<DfmsUser>;
+  signUp: (
+    username: string,
+    email: string,
+    password: string,
+    rememberMe: boolean,
+  ) => Promise<DfmsUser>;
+  signOut: () => Promise<void>;
+  getRedirectPath: (role: string) => string;
+}
+
+const AuthContext = createContext<AuthContextValue | null>(null);
+
+function sanitizeAuthLogValue(value: string, password: string): string {
+  let sanitized = value;
+  for (const secret of [password, firebaseApp?.options.apiKey ?? ""]) {
+    if (secret) {
+      sanitized = sanitized.split(secret).join("[REDACTED]");
+    }
+  }
+  return sanitized
+    .replace(/([?&](?:key|token|idtoken|access_token)=)[^&\s)]+/gi, "$1[REDACTED]")
+    .replace(/(Bearer\s+)[^\s]+/gi, "$1[REDACTED]");
+}
+
+function logAuthFailure(
+  error: unknown,
+  password: string,
+  stage: string,
+): void {
+  const details: {
+    status?: number;
+    code?: string;
+    name?: string;
+    message: string;
+    stack?: string;
+  } =
+    error instanceof FirebaseError
+      ? { code: error.code, message: error.message, stack: error.stack }
+      : error instanceof ApiError
+        ? {
+            status: error.status,
+            code: error.code,
+            message: error.message,
+            stack: error.stack,
+          }
+        : error instanceof Error
+          ? {
+              name: error.name,
+              message: error.message,
+              stack: error.stack,
+            }
+          : { message: String(error) };
+
+  console.error(`[DFMS] ${stage} failed`, {
+    ...details,
+    message: sanitizeAuthLogValue(details.message, password),
+    stack: details.stack
+      ? sanitizeAuthLogValue(details.stack, password)
+      : undefined,
+  });
+}
+
+function mapFirebaseAuthError(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.status === 403 || error.code === "ACCOUNT_NOT_AUTHORIZED") {
+      return "Your account is not authorized to access DFMS. Contact an administrator.";
+    }
+    if (error.status === 429) {
+      return "Too many sign-in attempts. Please wait a moment and try again.";
+    }
+    if (error.status === 502 || error.status === 503 || error.status === 504) {
+      return "Authentication service is temporarily unavailable. Please try again.";
+    }
+    return error.message;
+  }
+
+  if (error instanceof FirebaseError) {
+    if (
+      error.code === "auth/invalid-api-key" ||
+      error.code.startsWith("auth/api-key-not-valid")
+    ) {
+      return "Firebase configuration is invalid. Please contact the site administrator.";
+    }
+
+    switch (error.code) {
+      case "auth/invalid-credential":
+      case "auth/wrong-password":
+      case "auth/user-not-found":
+        return "Invalid email address or password.";
+      case "auth/invalid-email":
+        return "Please enter a valid email address.";
+      case "auth/user-disabled":
+        return "This account has been disabled. Contact an administrator.";
+      case "auth/email-already-in-use":
+        return "An account with this email already exists. Please sign in instead.";
+      case "auth/weak-password":
+        return "Password is too weak. Use at least 8 characters with letters and numbers.";
+      case "auth/operation-not-allowed":
+        return "Email and password sign-up is currently disabled. Please contact the site administrator.";
+      case "auth/unauthorized-domain":
+        return "This website domain is not authorized for sign-up. Please contact the site administrator.";
+      case "auth/too-many-requests":
+        return "Too many failed attempts. Please wait a moment before retrying.";
+      case "auth/network-request-failed":
+        return "Network connection failed. Check your connection and try again.";
+      default:
+        return "Firebase authentication failed. Please try again or contact support.";
+    }
+  }
+
+  if (error instanceof Error && error.message) {
+    return error.message;
+  }
+  return "An unexpected authentication error occurred.";
+}
+
+export function getRedirectPathForRole(role: string): string {
+  return role === "admin" ? "/admin" : "/app";
+}
+
+export function AuthProvider({ children }: { children: ReactNode }) {
+  const [status, setStatus] = useState<AuthStatus>(
+    isFirebaseConfigured ? "initializing" : "unauthenticated",
+  );
+  const [user, setUser] = useState<DfmsUser | null>(null);
+  const [accessToken, setAccessToken] = useState<string | null>(null);
+
+  // Prevents onAuthStateChanged from racing with an active signIn() call.
+  const isManualSignInRef = useRef(false);
+  const accessTokenRef = useRef<string | null>(null);
+  accessTokenRef.current = accessToken;
+
+  const verifyWithBackend = useCallback(async (fbUser: FirebaseUser) => {
+    const idToken = await fbUser.getIdToken();
+    const session = await exchangeFirebaseToken(idToken);
+    setAccessToken(session.access_token);
+    setUser(session.user);
+    setStatus("authenticated");
+    return session.user;
+  }, []);
+
+  useEffect(() => {
+    if (!firebaseAuth) {
+      setStatus("unauthenticated");
+      return;
+    }
+
+    const unsubscribe = onAuthStateChanged(firebaseAuth, async (fbUser) => {
+      if (isManualSignInRef.current) {
+        return;
+      }
+
+      if (!fbUser) {
+        setUser(null);
+        setAccessToken(null);
+        setStatus("unauthenticated");
+        return;
+      }
+
+      try {
+        await verifyWithBackend(fbUser);
+      } catch {
+        // Backend rejected or session invalid — clear Firebase state cleanly.
+        try {
+          await firebaseSignOut(firebaseAuth!);
+        } catch {
+          // Ignore sign-out errors during cleanup.
+        }
+        setUser(null);
+        setAccessToken(null);
+        setStatus("unauthenticated");
+      }
+    });
+
+    return () => unsubscribe();
+  }, [verifyWithBackend]);
+
+  const signIn = useCallback(
+    async (
+      email: string,
+      password: string,
+      rememberMe: boolean,
+    ): Promise<DfmsUser> => {
+      if (!firebaseAuth || !isFirebaseConfigured) {
+        throw new Error("Authentication service is not configured.");
+      }
+
+      isManualSignInRef.current = true;
+      try {
+        await applyAuthPersistence(rememberMe);
+        const credential = await signInWithEmailAndPassword(
+          firebaseAuth,
+          email.trim(),
+          password,
+        );
+
+        const freshIdToken = await credential.user.getIdToken(true);
+        const session = await exchangeFirebaseToken(freshIdToken);
+        setAccessToken(session.access_token);
+        setUser(session.user);
+        setStatus("authenticated");
+        return session.user;
+      } catch (error) {
+        logAuthFailure(
+          error,
+          password,
+          error instanceof FirebaseError
+            ? "Firebase Authentication"
+            : "Backend sign-in",
+        );
+        // Ensure no dangling Firebase session remains if backend denies access.
+        if (firebaseAuth.currentUser) {
+          try {
+            await firebaseSignOut(firebaseAuth);
+          } catch {
+            // Ignore cleanup failure.
+          }
+        }
+        setAccessToken(null);
+        setUser(null);
+        setStatus("unauthenticated");
+        throw new Error(mapFirebaseAuthError(error));
+      } finally {
+        isManualSignInRef.current = false;
+      }
+    },
+    [],
+  );
+
+  const signUp = useCallback(
+    async (
+      username: string,
+      email: string,
+      password: string,
+      rememberMe: boolean,
+    ): Promise<DfmsUser> => {
+      if (!firebaseAuth || !isFirebaseConfigured) {
+        throw new Error("Authentication service is not configured.");
+      }
+
+      isManualSignInRef.current = true;
+      let createdUser: FirebaseUser | null = null;
+      try {
+        await applyAuthPersistence(rememberMe);
+        const credential = await createUserWithEmailAndPassword(
+          firebaseAuth,
+          email.trim(),
+          password,
+        );
+        createdUser = credential.user;
+
+        const freshIdToken = await credential.user.getIdToken(true);
+        const session = await registerFirebaseAccount(freshIdToken, username);
+        setAccessToken(session.access_token);
+        setUser(session.user);
+        setStatus("authenticated");
+        return session.user;
+      } catch (error) {
+        logAuthFailure(
+          error,
+          password,
+          error instanceof FirebaseError
+            ? "Firebase Authentication"
+            : createdUser
+              ? "Backend registration after Firebase account creation"
+              : "Account creation",
+        );
+        // Roll back newly created Firebase user if backend registration failed.
+        if (createdUser) {
+          try {
+            await deleteUser(createdUser);
+          } catch {
+            try {
+              await firebaseSignOut(firebaseAuth);
+            } catch {
+              // Ignore cleanup failure.
+            }
+          }
+        }
+        setAccessToken(null);
+        setUser(null);
+        setStatus("unauthenticated");
+        throw new Error(mapFirebaseAuthError(error));
+      } finally {
+        isManualSignInRef.current = false;
+      }
+    },
+    [],
+  );
+
+  const signOut = useCallback(async () => {
+    const currentToken = accessTokenRef.current;
+    setAccessToken(null);
+    setUser(null);
+    setStatus("unauthenticated");
+    await logoutDfms(currentToken);
+    if (firebaseAuth) {
+      await firebaseSignOut(firebaseAuth);
+    }
+  }, []);
+
+  const value = useMemo<AuthContextValue>(
+    () => ({
+      status,
+      user,
+      accessToken,
+      signIn,
+      signUp,
+      signOut,
+      getRedirectPath: getRedirectPathForRole,
+    }),
+    [status, user, accessToken, signIn, signUp, signOut],
+  );
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+}
+
+export function useAuth(): AuthContextValue {
+  const ctx = useContext(AuthContext);
+  if (!ctx) {
+    throw new Error("useAuth must be used within an AuthProvider");
+  }
+  return ctx;
+}
