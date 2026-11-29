@@ -15,4 +15,7 @@ pika==1.3.2
 aetcd==1.0.0
 redis==5.2.1
 prometheus-client==0.21.1
+<<<<<<< HEAD
 firebase-admin==7.8.0
+=======
+>>>>>>> 8993482ddca99cd5872660577d0c3c337cfdcd1d

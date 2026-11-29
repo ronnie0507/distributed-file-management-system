@@ -18,7 +18,11 @@ from fastapi import (
 from fastapi.responses import StreamingResponse
 from minio.error import S3Error
 from pydantic import BaseModel, ConfigDict, Field
+<<<<<<< HEAD
 from sqlalchemy import func, or_, select
+=======
+from sqlalchemy import select
+>>>>>>> 8993482ddca99cd5872660577d0c3c337cfdcd1d
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -249,6 +253,7 @@ def upload_file(
 def list_files(
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
+<<<<<<< HEAD
     q: str | None = Query(default=None, max_length=200),
     owner_id: UUID | None = Query(default=None),
     current_user: User = Depends(get_current_user),
@@ -332,6 +337,17 @@ def list_files(
                 .offset(offset)
             )
         )
+=======
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    files, total = metadata_engine.list_files(
+        db,
+        owner_id=current_user.user_id,
+        limit=limit,
+        offset=offset,
+    )
+>>>>>>> 8993482ddca99cd5872660577d0c3c337cfdcd1d
     return {
         "items": [FileSummary.model_validate(file) for file in files],
         "limit": limit,
