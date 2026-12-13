@@ -40,6 +40,20 @@ interface AmbientParticle {
   speedY: number;
 }
 
+interface ShatterPoint {
+  x: number;
+  y: number;
+}
+
+interface GlassShard {
+  points: [ShatterPoint, ShatterPoint, ShatterPoint];
+  centerX: number;
+  centerY: number;
+  spreadX: number;
+  spreadY: number;
+  rotation: number;
+}
+
 const NODES: NetworkNode[] = [
   {
     id: "coord",
@@ -164,6 +178,41 @@ const EDGES: [number, number][] = [
 ];
 
 const SHARD_TAGS = ["SHA-256", "3x REP", "RAFT", "SYNC", "BLOB", "META"];
+const SHATTER_RIM: ShatterPoint[] = [
+  { x: 0, y: 0 },
+  { x: 0.22, y: 0.02 },
+  { x: 0.46, y: 0 },
+  { x: 0.72, y: 0.03 },
+  { x: 1, y: 0 },
+  { x: 0.98, y: 0.28 },
+  { x: 1, y: 0.56 },
+  { x: 0.97, y: 0.78 },
+  { x: 1, y: 1 },
+  { x: 0.72, y: 0.97 },
+  { x: 0.48, y: 1 },
+  { x: 0.24, y: 0.98 },
+  { x: 0, y: 1 },
+  { x: 0.03, y: 0.74 },
+  { x: 0, y: 0.48 },
+  { x: 0.02, y: 0.22 },
+];
+const GLASS_SHARDS: GlassShard[] = SHATTER_RIM.map((point, index) => {
+  const next = SHATTER_RIM[(index + 1) % SHATTER_RIM.length];
+  const centerX = (0.5 + point.x + next.x) / 3;
+  const centerY = (0.5 + point.y + next.y) / 3;
+
+  return {
+    points: [{ x: 0.5, y: 0.5 }, point, next],
+    centerX,
+    centerY,
+    spreadX: (centerX - 0.5) * 0.78 + ((index % 3) - 1) * 0.05,
+    spreadY: (centerY - 0.5) * 0.78 + ((index % 4) - 1.5) * 0.035,
+    rotation:
+      (index % 2 === 0 ? -1 : 1) *
+      (9 + (index % 4) * 3) *
+      (Math.PI / 180),
+  };
+});
 
 export function DistributedNetworkCanvas() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -172,13 +221,17 @@ export function DistributedNetworkCanvas() {
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
+    const displayCtx = canvas.getContext("2d");
+    const sceneCanvas = document.createElement("canvas");
+    const ctx = sceneCanvas.getContext("2d");
+    if (!displayCtx || !ctx) return;
 
     let animationFrameId = 0;
     let width = 0;
     let height = 0;
     let dpr = Math.min(window.devicePixelRatio || 1, 2);
+    let targetScrollProgress = 0;
+    let currentScrollProgress = 0;
 
     const pointer = {
       targetX: 0.5,
@@ -221,7 +274,22 @@ export function DistributedNetworkCanvas() {
       dpr = Math.min(window.devicePixelRatio || 1, 2);
       canvas.width = Math.max(1, Math.floor(width * dpr));
       canvas.height = Math.max(1, Math.floor(height * dpr));
+      sceneCanvas.width = canvas.width;
+      sceneCanvas.height = canvas.height;
+      displayCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
+
+    const updateScrollProgress = () => {
+      const hero = document.getElementById("hero");
+      if (!hero) {
+        targetScrollProgress = 0;
+        return;
+      }
+      targetScrollProgress = Math.max(
+        0,
+        Math.min(1, -hero.getBoundingClientRect().top / hero.offsetHeight),
+      );
     };
 
     const handlePointerMove = (e: PointerEvent) => {
@@ -239,14 +307,18 @@ export function DistributedNetworkCanvas() {
     };
 
     resize();
+    updateScrollProgress();
     window.addEventListener("resize", resize);
+    window.addEventListener("scroll", updateScrollProgress, { passive: true });
     window.addEventListener("pointermove", handlePointerMove, { passive: true });
-    canvas.addEventListener("pointerleave", handlePointerLeave);
+    window.addEventListener("blur", handlePointerLeave);
 
     let startTime = performance.now();
 
     const render = (now: number) => {
       const elapsed = prefersReducedMotion ? 0 : (now - startTime) * 0.001;
+      currentScrollProgress +=
+        (targetScrollProgress - currentScrollProgress) * 0.12;
 
       // Smooth cursor interpolation
       pointer.x += (pointer.targetX - pointer.x) * 0.06;
@@ -468,6 +540,82 @@ export function DistributedNetworkCanvas() {
         }
       }
 
+      const scrollProgress = prefersReducedMotion ? 0 : currentScrollProgress;
+      const fractureProgress = Math.max(
+        0,
+        Math.min(1, (scrollProgress - 0.2) / 0.76),
+      );
+      displayCtx.clearRect(0, 0, width, height);
+
+      if (fractureProgress === 0) {
+        displayCtx.drawImage(sceneCanvas, 0, 0, width, height);
+      } else {
+        for (const shard of GLASS_SHARDS) {
+          const centerX = shard.centerX * width;
+          const centerY = shard.centerY * height;
+          const offsetX = shard.spreadX * width * fractureProgress;
+          const offsetY = shard.spreadY * height * fractureProgress;
+          const shardPoints = shard.points.map((point) => ({
+            x: point.x * width,
+            y: point.y * height,
+          }));
+
+          displayCtx.save();
+          displayCtx.globalAlpha = 1 - fractureProgress;
+          displayCtx.translate(centerX + offsetX, centerY + offsetY);
+          displayCtx.rotate(shard.rotation * fractureProgress);
+          displayCtx.translate(-centerX, -centerY);
+          displayCtx.beginPath();
+          displayCtx.moveTo(shardPoints[0].x, shardPoints[0].y);
+          for (const point of shardPoints.slice(1)) {
+            displayCtx.lineTo(point.x, point.y);
+          }
+          displayCtx.closePath();
+          displayCtx.clip();
+          displayCtx.drawImage(sceneCanvas, 0, 0, width, height);
+
+          displayCtx.beginPath();
+          displayCtx.moveTo(shardPoints[0].x, shardPoints[0].y);
+          for (const point of shardPoints.slice(1)) {
+            displayCtx.lineTo(point.x, point.y);
+          }
+          displayCtx.closePath();
+          displayCtx.strokeStyle = `rgba(219, 234, 254, ${fractureProgress * 0.55})`;
+          displayCtx.lineWidth = 1;
+          displayCtx.stroke();
+          displayCtx.restore();
+        }
+      }
+
+      const crackProgress = Math.min(1, scrollProgress / 0.2);
+      if (crackProgress > 0 && fractureProgress < 0.25) {
+        displayCtx.save();
+        displayCtx.globalAlpha = crackProgress * (1 - fractureProgress * 4);
+        displayCtx.strokeStyle = "rgba(224, 242, 254, 0.9)";
+        displayCtx.shadowColor = "rgba(125, 211, 252, 0.9)";
+        displayCtx.shadowBlur = 12;
+        displayCtx.lineWidth = 1.15;
+
+        const impactX = width * 0.52;
+        const impactY = height * 0.5;
+        for (let index = 0; index < SHATTER_RIM.length; index += 2) {
+          const point = SHATTER_RIM[index];
+          const endX = point.x * width;
+          const endY = point.y * height;
+          const bendX =
+            impactX + (endX - impactX) * 0.52 + Math.sin(index * 2.4) * 10;
+          const bendY =
+            impactY + (endY - impactY) * 0.52 + Math.cos(index * 1.7) * 10;
+
+          displayCtx.beginPath();
+          displayCtx.moveTo(impactX, impactY);
+          displayCtx.lineTo(bendX, bendY);
+          displayCtx.lineTo(endX, endY);
+          displayCtx.stroke();
+        }
+        displayCtx.restore();
+      }
+
       if (!prefersReducedMotion) {
         animationFrameId = requestAnimationFrame(render);
       }
@@ -482,8 +630,9 @@ export function DistributedNetworkCanvas() {
     return () => {
       cancelAnimationFrame(animationFrameId);
       window.removeEventListener("resize", resize);
+      window.removeEventListener("scroll", updateScrollProgress);
       window.removeEventListener("pointermove", handlePointerMove);
-      canvas.removeEventListener("pointerleave", handlePointerLeave);
+      window.removeEventListener("blur", handlePointerLeave);
     };
   }, [prefersReducedMotion]);
 
@@ -491,7 +640,7 @@ export function DistributedNetworkCanvas() {
     <canvas
       ref={canvasRef}
       aria-hidden="true"
-      className="pointer-events-auto absolute inset-0 h-full w-full"
+      className="pointer-events-none absolute inset-0 h-full w-full"
     />
   );
 }

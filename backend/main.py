@@ -14,7 +14,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 try:
     from .api.rate_limit import RateLimiter, RedisRateLimiter, rate_policy
-    from .api.routes import auth, files, health, nodes
+    from .api.routes import activity, auth, files, folders, health, nodes
     from .engines.access import access_engine
     from .observability import (
         HTTP_REQUESTS,
@@ -25,7 +25,7 @@ try:
     )
 except ImportError:
     from api.rate_limit import RateLimiter, RedisRateLimiter, rate_policy
-    from api.routes import auth, files, health, nodes
+    from api.routes import activity, auth, files, folders, health, nodes
     from engines.access import access_engine
     from observability import (
         HTTP_REQUESTS,
@@ -78,14 +78,16 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=list(_CORS_ORIGINS),
     allow_credentials=True,
-    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
     expose_headers=["X-Request-ID"],
 )
 
 app.include_router(health.router)
 app.include_router(auth.router)
+app.include_router(folders.router)
 app.include_router(files.router)
+app.include_router(activity.router)
 app.include_router(nodes.router)
 
 

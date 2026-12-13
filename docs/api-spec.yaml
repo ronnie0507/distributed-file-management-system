@@ -74,10 +74,14 @@ paths:
         "503": {description: Metadata, storage, or placement unavailable}
   /api/files:
     get:
-      summary: List files owned by the authenticated account
+      summary: List files owned by the authenticated account (admins may list all files)
       security:
         - bearerAuth: []
       parameters:
+        - name: q
+          in: query
+          description: Search filenames; administrators can also search owner name and email
+          schema: {type: string, maxLength: 200}
         - name: limit
           in: query
           schema: {type: integer, minimum: 1, maximum: 100, default: 20}

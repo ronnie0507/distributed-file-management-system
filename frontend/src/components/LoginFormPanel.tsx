@@ -12,15 +12,15 @@ import {
   ShieldCheck,
   User as UserIcon,
 } from "lucide-react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { isFirebaseConfigured, requestPasswordReset } from "../lib/firebase";
+import type { DfmsRole } from "../lib/api";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function LoginFormPanel() {
   const { signIn, signUp, getRedirectPath, status } = useAuth();
-  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
 
   const initialMode =
@@ -54,7 +54,7 @@ export function LoginFormPanel() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [resetSuccess, setResetSuccess] = useState<string | null>(null);
-  const [verifiedRole, setVerifiedRole] = useState<string | null>(null);
+  const [verifiedRole, setVerifiedRole] = useState<DfmsRole | null>(null);
 
   const switchMode = (nextMode: "signin" | "signup" | "reset") => {
     setMode(nextMode);
@@ -114,10 +114,6 @@ export function LoginFormPanel() {
     try {
       const authenticatedUser = await signIn(trimmedEmail, password, rememberMe);
       setVerifiedRole(authenticatedUser.role);
-      const targetPath = getRedirectPath(authenticatedUser.role);
-      window.setTimeout(() => {
-        navigate(targetPath, { replace: true });
-      }, 420);
     } catch (error) {
       setFormError(
         error instanceof Error
@@ -160,10 +156,6 @@ export function LoginFormPanel() {
         rememberMe,
       );
       setVerifiedRole(registeredUser.role);
-      const targetPath = getRedirectPath(registeredUser.role);
-      window.setTimeout(() => {
-        navigate(targetPath, { replace: true });
-      }, 420);
     } catch (error) {
       setFormError(
         error instanceof Error

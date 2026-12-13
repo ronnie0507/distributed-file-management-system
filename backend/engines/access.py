@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 import jwt
 from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError, VerifyMismatchError
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 if __package__ == "backend.engines":
@@ -310,10 +310,12 @@ class AccessEngine:
         if user.role == "admin" or file_owner_id == user.user_id:
             return True
 
+        now = datetime.now(timezone.utc)
         permission_role = db.scalar(
             select(Permission.role).where(
                 Permission.user_id == user.user_id,
                 Permission.file_id == file_id,
+                or_(Permission.expires_at.is_(None), Permission.expires_at > now),
             )
         )
         return (
@@ -329,6 +331,7 @@ class AccessEngine:
         user_id: UUID,
         file_id: UUID,
         role: str,
+        expires_at: datetime | None = None,
     ) -> Permission:
         if role not in {"editor", "viewer"}:
             raise ValueError("permission role must be editor or viewer")
@@ -353,10 +356,12 @@ class AccessEngine:
                 user_id=user_id,
                 file_id=file_id,
                 role=role,
+                expires_at=expires_at,
             )
             db.add(permission)
         else:
             permission.role = role
+            permission.expires_at = expires_at
         db.flush()
         return permission
 

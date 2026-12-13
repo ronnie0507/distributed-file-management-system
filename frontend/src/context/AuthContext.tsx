@@ -22,6 +22,7 @@ import {
   exchangeFirebaseToken,
   logoutDfms,
   registerFirebaseAccount,
+  type DfmsRole,
   type DfmsUser,
 } from "../lib/api";
 import {
@@ -49,7 +50,7 @@ interface AuthContextValue {
     rememberMe: boolean,
   ) => Promise<DfmsUser>;
   signOut: () => Promise<void>;
-  getRedirectPath: (role: string) => string;
+  getRedirectPath: (role: DfmsRole) => string;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -106,6 +107,9 @@ function logAuthFailure(
 
 function mapFirebaseAuthError(error: unknown): string {
   if (error instanceof ApiError) {
+    if (error.code === "FIREBASE_NOT_CONFIGURED") {
+      return "Firebase authentication is not configured on the server. Please contact an administrator.";
+    }
     if (error.status === 403 || error.code === "ACCOUNT_NOT_AUTHORIZED") {
       return "Your account is not authorized to access DFMS. Contact an administrator.";
     }
@@ -158,7 +162,7 @@ function mapFirebaseAuthError(error: unknown): string {
   return "An unexpected authentication error occurred.";
 }
 
-export function getRedirectPathForRole(role: string): string {
+export function getRedirectPathForRole(role: DfmsRole): string {
   return role === "admin" ? "/admin" : "/app";
 }
 

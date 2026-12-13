@@ -1,4 +1,4 @@
-import { motion } from "framer-motion";
+import { motion, useReducedMotion } from "framer-motion";
 import {
   Activity,
   ArrowRight,
@@ -85,10 +85,18 @@ const WORKFLOW_STEPS = [
 
 export function LandingPage() {
   const { status, user, getRedirectPath, signOut } = useAuth();
+  const prefersReducedMotion = useReducedMotion();
   const isAuthenticated = status === "authenticated" && Boolean(user);
 
   return (
-    <div className="min-h-screen bg-[#04060c] text-slate-100 selection:bg-violet-500/30 selection:text-violet-100">
+    <div className="relative isolate min-h-screen bg-[#04060c] text-slate-100 selection:bg-violet-500/30 selection:text-violet-100">
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 z-0 opacity-45"
+      >
+        <DistributedNetworkCanvas />
+      </div>
+
       {/* Top Sticky Navigation */}
       <header className="sticky top-0 z-50 border-b border-white/[0.06] bg-[#04060c]/80 backdrop-blur-xl">
         <div className="mx-auto flex max-w-7xl items-center justify-between px-6 py-4 lg:px-10">
@@ -159,7 +167,10 @@ export function LandingPage() {
       </header>
 
       {/* Hero Section */}
-      <section className="relative flex min-h-[82vh] items-center overflow-hidden border-b border-white/[0.06]">
+      <section
+        id="hero"
+        className="relative z-10 flex min-h-[82vh] items-center overflow-hidden border-b border-white/[0.06]"
+      >
         <div
           aria-hidden="true"
           className="pointer-events-none absolute -top-40 left-1/4 h-[520px] w-[520px] rounded-full bg-violet-600/15 blur-[140px]"
@@ -172,11 +183,6 @@ export function LandingPage() {
           aria-hidden="true"
           className="dfms-noise pointer-events-none absolute inset-0 opacity-55"
         />
-
-        {/* Subtle interactive network background */}
-        <div className="pointer-events-none absolute inset-0 opacity-65">
-          <DistributedNetworkCanvas />
-        </div>
 
         <div className="relative z-10 mx-auto w-full max-w-7xl px-6 py-20 lg:px-10">
           <motion.div
@@ -270,7 +276,10 @@ export function LandingPage() {
       </section>
 
       {/* Capabilities Grid */}
-      <section id="features" className="mx-auto max-w-7xl px-6 py-24 lg:px-10">
+      <section
+        id="features"
+        className="relative z-10 mx-auto max-w-7xl px-6 py-24 lg:px-10"
+      >
         <div className="max-w-2xl">
           <p className="font-mono text-xs uppercase tracking-[0.2em] text-violet-400">
             Platform Capabilities
@@ -290,26 +299,45 @@ export function LandingPage() {
             return (
               <motion.div
                 key={feature.title}
-                initial={{ opacity: 0, y: 14 }}
-                whileInView={{ opacity: 1, y: 0 }}
-                viewport={{ once: true, amount: 0.2 }}
-                transition={{ duration: 0.45, delay: idx * 0.05 }}
-                className="dfms-glass group rounded-2xl p-6 transition-transform duration-200 hover:-translate-y-1"
+                initial={
+                  prefersReducedMotion
+                    ? false
+                    : { opacity: 0, y: 34, rotateX: 7, scale: 0.96 }
+                }
+                whileInView={{ opacity: 1, y: 0, rotateX: 0, scale: 1 }}
+                whileHover={
+                  prefersReducedMotion
+                    ? undefined
+                    : { y: -8, scale: 1.015, rotateX: 1 }
+                }
+                viewport={{ once: false, amount: 0.25 }}
+                transition={{
+                  duration: 0.55,
+                  delay: idx * 0.055,
+                  ease: [0.22, 1, 0.36, 1],
+                }}
+                style={{ transformPerspective: 1000 }}
+                className="dfms-feature-card group rounded-2xl p-6"
               >
-                <div className="flex items-center justify-between">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-violet-400/20 bg-violet-500/10 text-violet-300">
-                    <Icon className="h-5 w-5" />
+                <div className="pointer-events-none absolute -right-14 -top-20 h-44 w-44 rounded-full bg-violet-500/10 opacity-70 blur-3xl transition-opacity duration-500 group-hover:opacity-100" />
+                <div className="relative z-10">
+                  <div className="flex items-center justify-between">
+                    <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-violet-300/20 bg-gradient-to-br from-violet-400/15 to-sky-400/[0.06] text-violet-200 shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_8px_24px_-12px_rgba(139,92,246,0.8)] transition-transform duration-300 group-hover:rotate-[-5deg] group-hover:scale-105">
+                      <Icon className="h-5 w-5" />
+                    </div>
+                    <span className="inline-flex items-center gap-2 rounded-full border border-white/[0.07] bg-slate-950/35 px-2.5 py-1 font-mono text-[9px] tracking-[0.18em] text-slate-400">
+                      <span className="h-1 w-1 rounded-full bg-sky-300 shadow-[0_0_8px_rgba(125,211,252,0.9)]" />
+                      {feature.tag}
+                    </span>
                   </div>
-                  <span className="font-mono text-[10px] tracking-widest text-slate-500">
-                    {feature.tag}
-                  </span>
+                  <h3 className="mt-6 text-lg font-semibold tracking-tight text-white">
+                    {feature.title}
+                  </h3>
+                  <p className="mt-2 text-sm leading-7 text-slate-400">
+                    {feature.description}
+                  </p>
+                  <div className="mt-5 h-px w-full bg-gradient-to-r from-violet-300/45 via-sky-300/15 to-transparent opacity-60 transition-opacity duration-300 group-hover:opacity-100" />
                 </div>
-                <h3 className="mt-5 text-base font-semibold text-white">
-                  {feature.title}
-                </h3>
-                <p className="mt-2 text-sm leading-relaxed text-slate-400">
-                  {feature.description}
-                </p>
               </motion.div>
             );
           })}
@@ -319,7 +347,7 @@ export function LandingPage() {
       {/* Workflow Section */}
       <section
         id="workflow"
-        className="border-y border-white/[0.06] bg-[#060913]/80 py-24"
+        className="relative z-10 border-y border-white/[0.06] bg-[#060913]/80 py-24"
       >
         <div className="mx-auto max-w-7xl px-6 lg:px-10">
           <div className="flex flex-col justify-between gap-4 md:flex-row md:items-end">
@@ -362,7 +390,10 @@ export function LandingPage() {
       </section>
 
       {/* Security & Architecture Callout */}
-      <section id="security" className="mx-auto max-w-7xl px-6 py-24 lg:px-10">
+      <section
+        id="security"
+        className="relative z-10 mx-auto max-w-7xl px-6 py-24 lg:px-10"
+      >
         <div className="dfms-glass relative overflow-hidden rounded-3xl p-8 sm:p-12">
           <div className="grid items-center gap-10 lg:grid-cols-2">
             <div>
@@ -407,7 +438,7 @@ export function LandingPage() {
       </section>
 
       {/* Closing CTA & Footer */}
-      <footer className="border-t border-white/[0.06] bg-[#03050a] py-16">
+      <footer className="relative z-10 border-t border-white/[0.06] bg-[#03050a]/80 py-16">
         <div className="mx-auto flex max-w-7xl flex-col items-start justify-between gap-8 px-6 sm:flex-row sm:items-center lg:px-10">
           <div>
             <h2 className="text-xl font-semibold text-white">

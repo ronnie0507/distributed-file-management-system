@@ -1,16 +1,10 @@
 import os
-<<<<<<< HEAD
 import re
 import secrets
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import select
-=======
-
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from pydantic import BaseModel, EmailStr, Field
->>>>>>> 8993482ddca99cd5872660577d0c3c337cfdcd1d
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -19,15 +13,13 @@ if __package__ == "backend.api.routes":
     from ...database.models import User
     from ...engines.audit import record_audit_event
     from ...engines.access import access_engine
-<<<<<<< HEAD
     from ...engines.firebase_auth import (
         FirebaseNotConfiguredError,
         FirebaseTokenInvalidError,
+        FirebaseVerificationUnavailableError,
         is_configured_admin_email,
         verify_firebase_id_token,
     )
-=======
->>>>>>> 8993482ddca99cd5872660577d0c3c337cfdcd1d
     from ...observability import request_context_values
     from ..dependencies import get_current_user
 else:
@@ -35,15 +27,13 @@ else:
     from database.models import User
     from engines.audit import record_audit_event
     from engines.access import access_engine
-<<<<<<< HEAD
     from engines.firebase_auth import (
         FirebaseNotConfiguredError,
         FirebaseTokenInvalidError,
+        FirebaseVerificationUnavailableError,
         is_configured_admin_email,
         verify_firebase_id_token,
     )
-=======
->>>>>>> 8993482ddca99cd5872660577d0c3c337cfdcd1d
     from observability import request_context_values
     from api.dependencies import get_current_user
 
@@ -65,7 +55,6 @@ class LoginRequest(BaseModel):
     password: str = Field(min_length=1, max_length=128)
 
 
-<<<<<<< HEAD
 class FirebaseLoginRequest(BaseModel):
     id_token: str = Field(min_length=1, max_length=8192)
 
@@ -75,8 +64,6 @@ class FirebaseRegisterRequest(BaseModel):
     username: str | None = Field(default=None, min_length=3, max_length=100)
 
 
-=======
->>>>>>> 8993482ddca99cd5872660577d0c3c337cfdcd1d
 class UserResponse(BaseModel):
     user_id: str
     username: str
@@ -90,16 +77,11 @@ class TokenResponse(BaseModel):
     expires_in: int = 900
 
 
-<<<<<<< HEAD
 class FirebaseAuthResponse(TokenResponse):
     user: UserResponse
 
 
 _VALID_DFMS_ROLES = frozenset({"admin", "manager", "editor", "viewer"})
-
-
-=======
->>>>>>> 8993482ddca99cd5872660577d0c3c337cfdcd1d
 def _refresh_cookie_secure() -> bool:
     default = "true" if os.getenv("APP_ENV", "development").lower() == "production" else "false"
     return os.getenv("REFRESH_COOKIE_SECURE", default).lower() == "true"
@@ -235,7 +217,6 @@ def login(
     return TokenResponse(access_token=token)
 
 
-<<<<<<< HEAD
 @router.post("/firebase", response_model=FirebaseAuthResponse)
 def firebase_login(
     http_request: Request,
@@ -251,7 +232,15 @@ def firebase_login(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={
                 "code": "FIREBASE_NOT_CONFIGURED",
-                "message": "Authentication service is not configured.",
+                "message": str(exc),
+            },
+        ) from exc
+    except FirebaseVerificationUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "FIREBASE_VERIFICATION_UNAVAILABLE",
+                "message": str(exc),
             },
         ) from exc
     except FirebaseTokenInvalidError as exc:
@@ -365,7 +354,15 @@ def firebase_register(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={
                 "code": "FIREBASE_NOT_CONFIGURED",
-                "message": "Authentication service is not configured.",
+                "message": str(exc),
+            },
+        ) from exc
+    except FirebaseVerificationUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "FIREBASE_VERIFICATION_UNAVAILABLE",
+                "message": str(exc),
             },
         ) from exc
     except FirebaseTokenInvalidError as exc:
@@ -459,8 +456,6 @@ def firebase_register(
     )
 
 
-=======
->>>>>>> 8993482ddca99cd5872660577d0c3c337cfdcd1d
 @router.post("/refresh", response_model=TokenResponse)
 def refresh(
     http_request: Request,

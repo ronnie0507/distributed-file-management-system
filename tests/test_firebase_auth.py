@@ -1,10 +1,12 @@
 import asyncio
 from collections.abc import Generator
 import sys
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import httpx
 import pytest
+from google.auth.exceptions import TransportError
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -27,7 +29,9 @@ from backend.engines.firebase_auth import (
     FirebaseIdentity,
     FirebaseNotConfiguredError,
     FirebaseTokenInvalidError,
+    FirebaseVerificationUnavailableError,
 )
+from backend.engines import firebase_auth as firebase_auth_engine
 import backend.api.routes.auth as auth_routes
 import backend.main as main_module
 from backend.main import app
@@ -207,11 +211,181 @@ def test_firebase_login_unconfigured_returns_503(
     assert resp.json()["error"]["code"] == "FIREBASE_NOT_CONFIGURED"
 
 
+def test_firebase_token_verifies_without_admin_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project_id = "test-firebase-project"
+    monkeypatch.setattr(
+        firebase_auth_engine,
+        "_ensure_firebase_app",
+        lambda: SimpleNamespace(project_id=project_id),
+    )
+    monkeypatch.setattr(firebase_auth_engine, "_HAS_SERVICE_CREDENTIALS", False)
+    verify_token = MagicMock(
+        return_value={
+            "sub": "firebase-user-id",
+            "iss": f"https://securetoken.google.com/{project_id}",
+            "email": "user@example.com",
+            "email_verified": True,
+        }
+    )
+    monkeypatch.setattr(
+        firebase_auth_engine.google_id_token,
+        "verify_token",
+        verify_token,
+    )
+
+    identity = firebase_auth_engine.verify_firebase_id_token("test-id-token")
+
+    assert identity == FirebaseIdentity(
+        uid="firebase-user-id",
+        email="user@example.com",
+        email_verified=True,
+    )
+    assert verify_token.call_args.kwargs["audience"] == project_id
+    assert verify_token.call_args.kwargs["certs_url"].endswith(
+        "securetoken@system.gserviceaccount.com"
+    )
+
+
+def test_firebase_admin_credentials_keep_revocation_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app_stub = SimpleNamespace(project_id="test-project")
+    monkeypatch.setattr(firebase_auth_engine, "_ensure_firebase_app", lambda: app_stub)
+    monkeypatch.setattr(firebase_auth_engine, "_HAS_SERVICE_CREDENTIALS", True)
+    verify_token = MagicMock(
+        return_value={
+            "uid": "firebase-user-id",
+            "email": "user@example.com",
+            "email_verified": True,
+        }
+    )
+    monkeypatch.setattr(
+        firebase_auth_engine.firebase_auth,
+        "verify_id_token",
+        verify_token,
+    )
+
+    identity = firebase_auth_engine.verify_firebase_id_token("test-id-token")
+
+    assert identity.uid == "firebase-user-id"
+    verify_token.assert_called_once_with(
+        "test-id-token",
+        app=app_stub,
+        check_revoked=True,
+    )
+
+
+def test_firebase_token_with_wrong_issuer_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        firebase_auth_engine,
+        "_ensure_firebase_app",
+        lambda: SimpleNamespace(project_id="test-project"),
+    )
+    monkeypatch.setattr(firebase_auth_engine, "_HAS_SERVICE_CREDENTIALS", False)
+    monkeypatch.setattr(
+        firebase_auth_engine.google_id_token,
+        "verify_token",
+        lambda *_args, **_kwargs: {
+            "sub": "firebase-user-id",
+            "iss": "https://securetoken.google.com/another-project",
+        },
+    )
+
+    with pytest.raises(FirebaseTokenInvalidError, match="invalid identity claims"):
+        firebase_auth_engine.verify_firebase_id_token("test-id-token")
+
+
+def test_firebase_public_key_fetch_failure_is_actionable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        firebase_auth_engine,
+        "_ensure_firebase_app",
+        lambda: SimpleNamespace(project_id="test-project"),
+    )
+    monkeypatch.setattr(firebase_auth_engine, "_HAS_SERVICE_CREDENTIALS", False)
+
+    def _raise_transport_error(*_args, **_kwargs):
+        raise TransportError("network unavailable")
+
+    monkeypatch.setattr(
+        firebase_auth_engine.google_id_token,
+        "verify_token",
+        _raise_transport_error,
+    )
+
+    with pytest.raises(FirebaseVerificationUnavailableError, match="temporarily unavailable"):
+        firebase_auth_engine.verify_firebase_id_token("test-id-token")
+
+
+@pytest.mark.parametrize(
+    ("path", "payload"),
+    [
+        ("/api/auth/firebase", {"id_token": "some-token"}),
+        (
+            "/api/auth/firebase/register",
+            {"id_token": "some-token", "username": "new_member"},
+        ),
+    ],
+)
+def test_firebase_auth_routes_return_503_when_verification_is_unavailable(
+    firebase_env: sessionmaker,
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+    payload: dict[str, str],
+) -> None:
+    def _raise_unavailable(_token: str):
+        raise FirebaseVerificationUnavailableError(
+            "Firebase token verification is temporarily unavailable."
+        )
+
+    monkeypatch.setattr(auth_routes, "verify_firebase_id_token", _raise_unavailable)
+
+    async def _post():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            return await client.post(path, json=payload)
+
+    response = asyncio.run(_post())
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "FIREBASE_VERIFICATION_UNAVAILABLE"
+
+
+def test_firebase_register_unconfigured_returns_actionable_503(
+    firebase_env: sessionmaker,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _raise_unconfigured(_token: str):
+        raise FirebaseNotConfiguredError(
+            "Configure GOOGLE_APPLICATION_CREDENTIALS with a service-account JSON file."
+        )
+
+    monkeypatch.setattr(auth_routes, "verify_firebase_id_token", _raise_unconfigured)
+
+    async def _register():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            return await client.post(
+                "/api/auth/firebase/register",
+                json={"id_token": "some-token", "username": "new_member"},
+            )
+
+    response = asyncio.run(_register())
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "FIREBASE_NOT_CONFIGURED"
+    assert "GOOGLE_APPLICATION_CREDENTIALS" in response.json()["error"]["message"]
+
+
 def test_firebase_register_creates_viewer_user(
     firebase_env: sessionmaker,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("DFMS_ADMIN_EMAILS", "rohanbaddur46@gmail.com")
+    monkeypatch.setenv("DFMS_ADMIN_EMAILS", "admin@example.com")
     monkeypatch.setattr(
         auth_routes,
         "verify_firebase_id_token",
@@ -243,13 +417,13 @@ def test_configured_admin_email_resolves_to_admin_role(
     firebase_env: sessionmaker,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("DFMS_ADMIN_EMAILS", "rohanbaddur46@gmail.com")
+    monkeypatch.setenv("DFMS_ADMIN_EMAILS", "admin@example.com")
     monkeypatch.setattr(
         auth_routes,
         "verify_firebase_id_token",
         lambda _token: FirebaseIdentity(
             uid="fb-uid-fixed-admin",
-            email="rohanbaddur46@gmail.com",
+            email="admin@example.com",
             email_verified=True,
         ),
     )
@@ -257,5 +431,5 @@ def test_configured_admin_email_resolves_to_admin_role(
     resp = asyncio.run(_post_firebase("fixed-admin-token"))
     assert resp.status_code == 200
     body = resp.json()
-    assert body["user"]["email"] == "rohanbaddur46@gmail.com"
+    assert body["user"]["email"] == "admin@example.com"
     assert body["user"]["role"] == "admin"

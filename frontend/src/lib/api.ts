@@ -1,3 +1,17 @@
+import type {
+  ActivityItem,
+  BreadcrumbItem,
+  FileDetail,
+  FileItem,
+  FileVersionItem,
+  FolderItem,
+  PaginatedResponse,
+  PermissionItem,
+  ReplicationJobItem,
+  SharedFileItem,
+  StorageNodeHealth,
+} from "../types/dfms";
+
 export type DfmsRole = "admin" | "manager" | "editor" | "viewer";
 
 export interface DfmsUser {
@@ -29,44 +43,48 @@ export class ApiError extends Error {
 async function parseErrorResponse(response: Response): Promise<ApiError> {
   try {
     const data = await response.json();
-    // FastAPI returns errors as { detail: { code, message } }, while some
-    // gateways return { error: { code, message } }. Accept both formats so
-    // registration failures (for example, Firebase configuration problems)
-    // are shown accurately instead of being hidden behind a generic message.
-    const err = data?.error ?? data?.detail;
-    if (err && typeof err === "object" && typeof err.message === "string") {
+    const err = data?.error;
+    if (err && typeof err.message === "string") {
       return new ApiError(
         response.status,
         typeof err.code === "string" ? err.code : "API_ERROR",
         err.message,
       );
     }
-    if (typeof err === "string" && err.trim()) {
-      return new ApiError(response.status, "API_ERROR", err.trim());
-    }
-    if (Array.isArray(err)) {
-      const messages = err
-        .map((item) => item?.msg)
-        .filter((message): message is string => typeof message === "string");
-      if (messages.length) {
-        return new ApiError(response.status, "VALIDATION_ERROR", messages.join(" "));
-      }
-    }
   } catch {
     // Ignore JSON parse failures and fall back to generic error.
-  }
-  if (response.status === 502 || response.status === 503 || response.status === 504) {
-    return new ApiError(
-      response.status,
-      "SERVICE_UNAVAILABLE",
-      "The authentication service is unavailable. Please try again shortly.",
-    );
   }
   return new ApiError(
     response.status,
     "API_ERROR",
-    "Unable to complete authentication request. Please try again.",
+    `Request failed with status ${response.status}.`,
   );
+}
+
+async function apiRequest<T>(
+  url: string,
+  accessToken: string,
+  options: RequestInit = {},
+): Promise<T> {
+  const headers = new Headers(options.headers);
+  headers.set("Authorization", `Bearer ${accessToken}`);
+  if (options.body && !(options.body instanceof FormData) && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+
+  const response = await fetch(url, {
+    ...options,
+    credentials: "include",
+    headers,
+  });
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+  if (response.status === 204) {
+    return undefined as T;
+  }
+  return (await response.json()) as T;
 }
 
 export async function exchangeFirebaseToken(
@@ -75,15 +93,10 @@ export async function exchangeFirebaseToken(
   const response = await fetch("/api/auth/firebase", {
     method: "POST",
     credentials: "include",
-    headers: {
-      "Content-Type": "application/json",
-    },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ id_token: idToken }),
   });
-
-  if (!response.ok) {
-    throw await parseErrorResponse(response);
-  }
+  if (!response.ok) throw await parseErrorResponse(response);
   return (await response.json()) as FirebaseAuthResponse;
 }
 
@@ -94,34 +107,18 @@ export async function registerFirebaseAccount(
   const response = await fetch("/api/auth/firebase/register", {
     method: "POST",
     credentials: "include",
-    headers: {
-      "Content-Type": "application/json",
-    },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       id_token: idToken,
       ...(username && username.trim() ? { username: username.trim() } : {}),
     }),
   });
-
-  if (!response.ok) {
-    throw await parseErrorResponse(response);
-  }
+  if (!response.ok) throw await parseErrorResponse(response);
   return (await response.json()) as FirebaseAuthResponse;
 }
 
 export async function fetchCurrentUser(accessToken: string): Promise<DfmsUser> {
-  const response = await fetch("/api/auth/me", {
-    method: "GET",
-    credentials: "include",
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-    },
-  });
-
-  if (!response.ok) {
-    throw await parseErrorResponse(response);
-  }
-  return (await response.json()) as DfmsUser;
+  return apiRequest<DfmsUser>("/api/auth/me", accessToken);
 }
 
 export async function logoutDfms(accessToken: string | null): Promise<void> {
@@ -130,11 +127,333 @@ export async function logoutDfms(accessToken: string | null): Promise<void> {
     await fetch("/api/auth/logout", {
       method: "POST",
       credentials: "include",
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
+      headers: { Authorization: `Bearer ${accessToken}` },
     });
   } catch {
     // Best-effort server revocation during sign-out.
   }
+}
+
+export interface ListFilesParams {
+  limit?: number;
+  offset?: number;
+  q?: string;
+  owner_id?: string;
+  folder_id?: string | null;
+  root_only?: boolean;
+  mime_prefix?: string;
+  sort_by?: "created_at" | "updated_at" | "filename" | "file_size";
+  sort_dir?: "asc" | "desc";
+}
+
+export async function listFiles(
+  accessToken: string,
+  params: ListFilesParams = {},
+): Promise<PaginatedResponse<FileItem>> {
+  const sp = new URLSearchParams();
+  if (params.limit != null) sp.set("limit", String(params.limit));
+  if (params.offset != null) sp.set("offset", String(params.offset));
+  if (params.q) sp.set("q", params.q);
+  if (params.owner_id) sp.set("owner_id", params.owner_id);
+  if (params.folder_id) sp.set("folder_id", params.folder_id);
+  if (params.root_only) sp.set("root_only", "true");
+  if (params.mime_prefix) sp.set("mime_prefix", params.mime_prefix);
+  if (params.sort_by) sp.set("sort_by", params.sort_by);
+  if (params.sort_dir) sp.set("sort_dir", params.sort_dir);
+  const qs = sp.toString();
+  return apiRequest<PaginatedResponse<FileItem>>(
+    `/api/files${qs ? `?${qs}` : ""}`,
+    accessToken,
+  );
+}
+
+export async function getFileDetail(
+  accessToken: string,
+  fileId: string,
+): Promise<FileDetail> {
+  return apiRequest<FileDetail>(`/api/files/${fileId}`, accessToken);
+}
+
+export async function listFileVersions(
+  accessToken: string,
+  fileId: string,
+): Promise<{ file_id: string; items: FileVersionItem[] }> {
+  return apiRequest<{ file_id: string; items: FileVersionItem[] }>(
+    `/api/files/${fileId}/versions`,
+    accessToken,
+  );
+}
+
+export function uploadFileWithProgress(
+  accessToken: string,
+  file: File,
+  options: {
+    folderId?: string | null;
+    onProgress?: (percent: number) => void;
+    signal?: AbortSignal;
+  } = {},
+): Promise<FileItem> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/files/upload");
+    xhr.withCredentials = true;
+    xhr.setRequestHeader("Authorization", `Bearer ${accessToken}`);
+
+    if (options.signal) {
+      if (options.signal.aborted) {
+        reject(new DOMException("Upload cancelled", "AbortError"));
+        return;
+      }
+      options.signal.addEventListener("abort", () => xhr.abort(), { once: true });
+    }
+
+    xhr.upload.onprogress = (evt) => {
+      if (evt.lengthComputable && options.onProgress) {
+        options.onProgress(Math.round((evt.loaded / evt.total) * 100));
+      }
+    };
+
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          resolve(JSON.parse(xhr.responseText) as FileItem);
+        } catch {
+          reject(new ApiError(xhr.status, "PARSE_ERROR", "Invalid upload response."));
+        }
+        return;
+      }
+      try {
+        const parsed = JSON.parse(xhr.responseText);
+        const err = parsed?.error;
+        reject(
+          new ApiError(
+            xhr.status,
+            err?.code ?? "UPLOAD_FAILED",
+            err?.message ?? `Upload failed (${xhr.status})`,
+          ),
+        );
+      } catch {
+        reject(new ApiError(xhr.status, "UPLOAD_FAILED", `Upload failed (${xhr.status})`));
+      }
+    };
+
+    xhr.onerror = () =>
+      reject(new ApiError(0, "NETWORK_ERROR", "Network error during upload."));
+    xhr.onabort = () =>
+      reject(new DOMException("Upload cancelled", "AbortError"));
+
+    const formData = new FormData();
+    formData.append("file", file);
+    if (options.folderId) {
+      formData.append("folder_id", options.folderId);
+    }
+    xhr.send(formData);
+  });
+}
+
+export async function downloadFileBlob(
+  accessToken: string,
+  fileId: string,
+): Promise<Blob> {
+  const response = await fetch(`/api/files/${fileId}/download`, {
+    method: "GET",
+    credentials: "include",
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+  return await response.blob();
+}
+
+export async function updateFile(
+  accessToken: string,
+  fileId: string,
+  payload: { filename?: string; folder_id?: string | null; move_to_root?: boolean },
+): Promise<FileItem> {
+  return apiRequest<FileItem>(`/api/files/${fileId}`, accessToken, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function starFile(accessToken: string, fileId: string): Promise<void> {
+  await apiRequest(`/api/files/${fileId}/star`, accessToken, { method: "POST" });
+}
+
+export async function unstarFile(accessToken: string, fileId: string): Promise<void> {
+  await apiRequest(`/api/files/${fileId}/star`, accessToken, { method: "DELETE" });
+}
+
+export async function listStarredFiles(
+  accessToken: string,
+): Promise<PaginatedResponse<FileItem>> {
+  return apiRequest<PaginatedResponse<FileItem>>("/api/files/starred", accessToken);
+}
+
+export async function listSharedWithMe(
+  accessToken: string,
+): Promise<PaginatedResponse<SharedFileItem>> {
+  return apiRequest<PaginatedResponse<SharedFileItem>>(
+    "/api/files/shared-with-me",
+    accessToken,
+  );
+}
+
+export async function listTrashFiles(
+  accessToken: string,
+): Promise<PaginatedResponse<FileItem>> {
+  return apiRequest<PaginatedResponse<FileItem>>("/api/files/trash", accessToken);
+}
+
+export async function moveToTrash(accessToken: string, fileId: string): Promise<void> {
+  await apiRequest(`/api/files/${fileId}/trash`, accessToken, { method: "POST" });
+}
+
+export async function restoreFile(accessToken: string, fileId: string): Promise<FileItem> {
+  return apiRequest<FileItem>(`/api/files/${fileId}/restore`, accessToken, {
+    method: "POST",
+  });
+}
+
+export async function permanentDeleteFile(
+  accessToken: string,
+  fileId: string,
+): Promise<void> {
+  await apiRequest(`/api/files/${fileId}/permanent`, accessToken, {
+    method: "DELETE",
+  });
+}
+
+export async function listFolders(
+  accessToken: string,
+  parentId?: string | null,
+  includeAll = false,
+): Promise<{ items: FolderItem[]; breadcrumbs: BreadcrumbItem[] }> {
+  const sp = new URLSearchParams();
+  if (parentId) sp.set("parent_id", parentId);
+  if (includeAll) sp.set("include_all", "true");
+  const qs = sp.toString();
+  return apiRequest<{ items: FolderItem[]; breadcrumbs: BreadcrumbItem[] }>(
+    `/api/folders${qs ? `?${qs}` : ""}`,
+    accessToken,
+  );
+}
+
+export async function createFolder(
+  accessToken: string,
+  name: string,
+  parentId?: string | null,
+): Promise<FolderItem> {
+  return apiRequest<FolderItem>("/api/folders", accessToken, {
+    method: "POST",
+    body: JSON.stringify({ name, parent_id: parentId ?? null }),
+  });
+}
+
+export async function updateFolder(
+  accessToken: string,
+  folderId: string,
+  payload: { name?: string; parent_id?: string | null; move_to_root?: boolean },
+): Promise<FolderItem> {
+  return apiRequest<FolderItem>(`/api/folders/${folderId}`, accessToken, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteFolder(accessToken: string, folderId: string): Promise<void> {
+  await apiRequest(`/api/folders/${folderId}`, accessToken, { method: "DELETE" });
+}
+
+export async function listFilePermissions(
+  accessToken: string,
+  fileId: string,
+): Promise<{ file_id: string; items: PermissionItem[] }> {
+  return apiRequest<{ file_id: string; items: PermissionItem[] }>(
+    `/api/files/${fileId}/permissions`,
+    accessToken,
+  );
+}
+
+export async function shareFile(
+  accessToken: string,
+  fileId: string,
+  payload: { email: string; role: "viewer" | "editor"; expires_at?: string | null },
+): Promise<PermissionItem> {
+  return apiRequest<PermissionItem>(`/api/files/${fileId}/permissions`, accessToken, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function revokeFilePermission(
+  accessToken: string,
+  fileId: string,
+  targetUserId: string,
+): Promise<void> {
+  await apiRequest(`/api/files/${fileId}/permissions/${targetUserId}`, accessToken, {
+    method: "DELETE",
+  });
+}
+
+export async function listActivity(
+  accessToken: string,
+  params: { limit?: number; offset?: number; action?: string; scope?: "mine" | "all" } = {},
+): Promise<PaginatedResponse<ActivityItem>> {
+  const sp = new URLSearchParams();
+  if (params.limit != null) sp.set("limit", String(params.limit));
+  if (params.offset != null) sp.set("offset", String(params.offset));
+  if (params.action) sp.set("action", params.action);
+  if (params.scope) sp.set("scope", params.scope);
+  const qs = sp.toString();
+  return apiRequest<PaginatedResponse<ActivityItem>>(
+    `/api/activity${qs ? `?${qs}` : ""}`,
+    accessToken,
+  );
+}
+
+export async function listNodeHealth(
+  accessToken: string,
+): Promise<{ storage_nodes: StorageNodeHealth[] }> {
+  return apiRequest<{ storage_nodes: StorageNodeHealth[] }>(
+    "/api/nodes/health",
+    accessToken,
+  );
+}
+
+export async function listReplicationJobs(
+  accessToken: string,
+  statusFilter?: string,
+): Promise<{ items: ReplicationJobItem[] }> {
+  const qs = statusFilter ? `?status=${encodeURIComponent(statusFilter)}` : "";
+  return apiRequest<{ items: ReplicationJobItem[] }>(
+    `/api/nodes/replication-jobs${qs}`,
+    accessToken,
+  );
+}
+
+export async function retryReplicationJob(
+  accessToken: string,
+  jobId: string,
+): Promise<void> {
+  await apiRequest(`/api/nodes/replication-jobs/${jobId}/retry`, accessToken, {
+    method: "POST",
+  });
+}
+
+export async function registerStorageNode(
+  accessToken: string,
+  payload: { node_name: string; node_address: string; capacity_bytes?: number | null },
+): Promise<void> {
+  await apiRequest("/api/nodes", accessToken, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function checkBackendReadiness(): Promise<{ status: string; service: string }> {
+  const response = await fetch("/api/health/ready");
+  if (!response.ok) throw await parseErrorResponse(response);
+  return (await response.json()) as { status: string; service: string };
 }

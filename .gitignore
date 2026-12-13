@@ -34,3 +34,7 @@ htmlcov/
 # OS
 .DS_Store
 Thumbs.db
+
+D:/DFMS-Secrets/
+# Local database files
+*.db

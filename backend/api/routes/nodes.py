@@ -2,7 +2,7 @@ import os
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -203,4 +203,44 @@ def retry_replication_job(
         "job_id": job.job_id,
         "status": job.status,
         "attempt_count": job.attempt_count,
+    }
+
+
+@router.get("/replication-jobs")
+def list_replication_jobs(
+    status_filter: str | None = Query(default=None, alias="status"),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    stmt = select(ReplicationJob)
+    if status_filter:
+        stmt = stmt.where(ReplicationJob.status == status_filter.strip().upper())
+    jobs = list(
+        db.scalars(
+            stmt.order_by(ReplicationJob.updated_at.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+    )
+    return {
+        "items": [
+            {
+                "job_id": str(job.job_id),
+                "file_id": str(job.file_id),
+                "version_id": str(job.version_id),
+                "job_type": job.job_type,
+                "status": job.status,
+                "target_count": job.target_count,
+                "attempt_count": job.attempt_count,
+                "max_attempts": job.max_attempts,
+                "last_error": job.last_error,
+                "created_at": job.created_at,
+                "updated_at": job.updated_at,
+            }
+            for job in jobs
+        ],
+        "limit": limit,
+        "offset": offset,
     }

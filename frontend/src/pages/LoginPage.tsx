@@ -1,5 +1,4 @@
-import { useEffect } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, Navigate } from "react-router-dom";
 import { ArrowLeft, Layers } from "lucide-react";
 import { BrandShowcase } from "../components/BrandShowcase";
 import { LoginFormPanel } from "../components/LoginFormPanel";
@@ -7,13 +6,10 @@ import { useAuth } from "../context/AuthContext";
 
 export function LoginPage() {
   const { status, user, getRedirectPath } = useAuth();
-  const navigate = useNavigate();
 
-  useEffect(() => {
-    if (status === "authenticated" && user) {
-      navigate(getRedirectPath(user.role), { replace: true });
-    }
-  }, [status, user, getRedirectPath, navigate]);
+  if (status === "authenticated" && user) {
+    return <Navigate to={getRedirectPath(user.role)} replace />;
+  }
 
   return (
     <main className="relative flex min-h-screen w-full flex-col bg-[#04060c] lg:flex-row">

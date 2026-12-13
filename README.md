@@ -1,8 +1,7 @@
 # Distributed File Management System
 
 This repository implements an industry-oriented distributed file management
-system using FastAPI, PostgreSQL, MinIO, Docker Compose, and a React frontend
-planned for a later phase.
+system using FastAPI, PostgreSQL, MinIO, Docker Compose, and a React frontend.
 
 ## Phase 1 - Foundation
 
@@ -62,6 +61,25 @@ and application service-account password must be different.
 ```powershell
 docker compose up --build
 ```
+
+### Firebase sign-in
+
+Set `FIREBASE_PROJECT_ID` and the `VITE_FIREBASE_*` client values in `.env`
+from the same Firebase project. The backend verifies ID tokens against
+Firebase's public signing certificates, so normal sign-in does not require a
+service-account key. Optionally set `FIREBASE_SERVICE_ACCOUNT_JSON` (or
+`GOOGLE_APPLICATION_CREDENTIALS`) to enable revoked-token checks. Never commit
+service-account credentials.
+
+### Frontend workspaces
+
+The React frontend provides protected `/app` and `/admin` workspaces. After
+Firebase authentication, the backend-returned DFMS role determines the
+destination: administrators go to `/admin`; viewer, editor, and manager roles
+go to `/app`. Both workspaces use the authenticated file APIs. The user
+workspace supports file listing, search, upload, download, deletion, and version
+history; the admin workspace also displays system-wide files and storage-node
+health. API authorization remains enforced by the backend.
 
 Compose initializes the legacy schema for a new PostgreSQL volume, then runs the
 Alembic upgrades before starting the API and worker. The worker publishes

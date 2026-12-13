@@ -16,9 +16,9 @@ export function ProtectedRoute({
 
   if (status === "initializing") {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#04060c] text-slate-300">
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-slate-600">
         <div className="flex items-center gap-3 text-sm">
-          <Loader2 className="h-5 w-5 animate-spin text-violet-400" />
+          <Loader2 className="h-5 w-5 animate-spin text-indigo-600" />
           <span>Verifying session…</span>
         </div>
       </div>

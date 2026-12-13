@@ -57,15 +57,9 @@ class RatePolicy:
 
 
 def rate_policy(method: str, path: str) -> RatePolicy | None:
-<<<<<<< HEAD
     if method == "POST" and path in ("/api/auth/login", "/api/auth/firebase"):
         return RatePolicy("login", limit=10, window_seconds=60)
     if method == "POST" and path in ("/api/auth/register", "/api/auth/firebase/register"):
-=======
-    if method == "POST" and path == "/api/auth/login":
-        return RatePolicy("login", limit=10, window_seconds=60)
-    if method == "POST" and path == "/api/auth/register":
->>>>>>> 8993482ddca99cd5872660577d0c3c337cfdcd1d
         return RatePolicy("register", limit=5, window_seconds=3600)
     if method == "POST" and path == "/api/auth/refresh":
         return RatePolicy("refresh", limit=20, window_seconds=60)
