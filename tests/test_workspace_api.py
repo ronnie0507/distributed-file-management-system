@@ -5,6 +5,7 @@ from io import BytesIO
 import sys
 from typing import BinaryIO
 from unittest.mock import MagicMock
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -158,7 +159,7 @@ def workspace_env(
 
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_storage_registry] = lambda: storage_registry
-    yield {"session_factory": test_session, "tokens": tokens}
+    yield {"session_factory": test_session, "tokens": tokens, "storage": storage_registry, "stores": stores}
     app.dependency_overrides.clear()
     Base.metadata.drop_all(engine)
 
@@ -256,6 +257,15 @@ def test_sharing_star_trash_restore_and_admin_controls(workspace_env: dict) -> N
     )
     assert asyncio.run(_req("POST", f"/api/files/{file_id}/trash", bob)).status_code == 404
 
+    assert asyncio.run(_req("POST", f"/api/files/{file_id}/star", bob)).status_code == 200
+    bob_id = asyncio.run(_req("GET", "/api/auth/me", bob)).json()["user_id"]
+    assert asyncio.run(_req("DELETE", f"/api/files/{file_id}/permissions/{bob_id}", alice)).status_code == 204
+    assert asyncio.run(_req("GET", "/api/files/starred", bob)).json()["total"] == 0
+    assert asyncio.run(_req("GET", f"/api/files/{file_id}/download", bob)).status_code == 404
+    edit = {"filename": "plan.png", "expected_revision": r_detail.json()["revision"]}
+    assert asyncio.run(_req("PATCH", f"/api/files/{file_id}", alice, json=edit)).status_code == 200
+    assert asyncio.run(_req("PATCH", f"/api/files/{file_id}", alice, json=edit)).status_code == 409
+
     # Alice stars, trashes, restores, then permanently deletes.
     assert asyncio.run(_req("POST", f"/api/files/{file_id}/star", alice)).status_code == 200
     assert len(asyncio.run(_req("GET", "/api/files/starred", alice)).json()["items"]) == 1
@@ -267,15 +277,16 @@ def test_sharing_star_trash_restore_and_admin_controls(workspace_env: dict) -> N
     assert r_restore.status_code == 200
     assert r_restore.json()["deleted_at"] is None
 
+    assert asyncio.run(_req("DELETE", f"/api/files/{file_id}/permanent", alice)).status_code == 409
+    assert asyncio.run(_req("POST", f"/api/files/{file_id}/trash", alice)).status_code == 200
     assert asyncio.run(_req("DELETE", f"/api/files/{file_id}/permanent", alice)).status_code == 204
     assert len(asyncio.run(_req("GET", "/api/files/trash", alice)).json()["items"]) == 0
 
     with workspace_env["session_factory"]() as db:
         cleanup = db.scalar(
             select(ReplicationJob).where(
-                ReplicationJob.file_id == UUID(file_id)
-                if False
-                else ReplicationJob.job_type == "CLEANUP"
+                ReplicationJob.file_id == UUID(file_id),
+                ReplicationJob.job_type == "CLEANUP",
             )
         )
         assert cleanup is not None
@@ -284,3 +295,96 @@ def test_sharing_star_trash_restore_and_admin_controls(workspace_env: dict) -> N
     assert asyncio.run(_req("GET", "/api/activity", alice)).status_code == 200
     assert asyncio.run(_req("GET", "/api/nodes/replication-jobs", alice)).status_code == 403
     assert asyncio.run(_req("GET", "/api/nodes/replication-jobs", admin)).status_code == 200
+
+
+def test_resumable_upload_version_history_and_ranges(workspace_env: dict) -> None:
+    from backend.engines.uploads import PART_SIZE, cleanup_upload
+
+    async def exercise() -> None:
+        alice, bob = (workspace_env["tokens"][name] for name in ("alice", "bob"))
+        upload_id = str(uuid4())
+        url = f"/api/uploads/{upload_id}"
+        payload = {"upload_id": upload_id, "filename": "records.txt", "size_bytes": PART_SIZE + 3}
+        assert (await _req("POST", "/api/uploads", alice, json=payload)).status_code == 200
+        assert (await _req("GET", url, bob)).status_code == 404
+        assert (await _req("POST", f"{url}/complete", alice)).status_code == 409
+        first = {"part": ("part", b"a" * PART_SIZE)}
+        assert (await _req("PUT", f"{url}/parts/0", alice, files=first)).json()["next_part"] == 1
+        assert (await _req("POST", "/api/uploads", alice, json=payload)).json()["next_part"] == 1
+        assert (await _req("PUT", f"{url}/parts/0", alice, files=first)).json()["next_part"] == 1
+        assert (await _req("PUT", f"{url}/parts/1", alice, files={"part": ("part", b"end")})).status_code == 200
+        response = await _req("POST", f"{url}/complete", alice)
+        assert response.status_code == 200, response.text
+        file_id = response.json()["file_id"]
+        result = await _req("GET", f"/api/files/{file_id}/download", alice, headers={"Range": "bytes=-3"})
+        assert result.status_code == 206 and result.content == b"end"
+        assert result.headers["content-range"] == f"bytes {PART_SIZE}-{PART_SIZE + 2}/{PART_SIZE + 3}"
+        assert (await _req("GET", f"/api/files/{file_id}/download", bob)).status_code == 404
+
+        replacement = str(uuid4())
+        payload = {
+            "upload_id": replacement, "filename": "records.txt", "size_bytes": 3,
+            "target_file_id": file_id, "expected_version": 1,
+        }
+        assert (await _req("POST", "/api/uploads", alice, json=payload)).status_code == 200
+        assert (await _req("PUT", f"/api/uploads/{replacement}/parts/0", alice, files={"part": ("part", b"new")})).status_code == 200
+        replaced = await _req("POST", f"/api/uploads/{replacement}/complete", alice)
+        assert replaced.status_code == 200, replaced.text
+        assert replaced.json()["current_version"] == 2
+        assert (await _req("POST", "/api/uploads", alice, json={**payload, "upload_id": str(uuid4())})).status_code == 409
+        restored = await _req("POST", f"/api/files/{file_id}/versions/1/restore", alice, json={"expected_version": 2})
+        assert restored.status_code == 200, restored.text
+        assert restored.json()["current_version"] == 3
+        result = await _req("GET", f"/api/files/{file_id}/download?version_number=2", alice)
+        assert result.content == b"new"
+        assert (await _req("POST", f"{url}/complete", alice)).json()["file_id"] == file_id
+
+        with workspace_env["session_factory"]() as db:
+            assert cleanup_upload(db, workspace_env["storage"])
+            assert cleanup_upload(db, workspace_env["storage"])
+        assert not any("/upload-parts/" in key for store in workspace_env["stores"].values() for key in store.objects)
+        result = await _req("GET", f"/api/files/{file_id}/download", alice, headers={"Range": "bytes=-3"})
+        assert result.content == b"end"
+
+    asyncio.run(exercise())
+
+
+def test_admin_suspension_revokes_existing_access(workspace_env: dict) -> None:
+    async def exercise() -> None:
+        alice = workspace_env["tokens"]["alice"]
+        admin = workspace_env["tokens"]["rohan"]
+        assert (await _req("GET", "/api/admin/users", alice)).status_code == 403
+        accounts = (await _req("GET", "/api/admin/users?q=alice", admin)).json()["items"]
+        assert len(accounts) == 1 and "password_hash" not in accounts[0]
+        user_id = accounts[0]["user_id"]
+        response = await _req("PATCH", f"/api/admin/users/{user_id}", admin, json={"suspended": True})
+        assert response.status_code == 200, response.text
+        assert (await _req("GET", "/api/auth/me", alice)).status_code == 401
+        assert (await _req("PATCH", f"/api/admin/users/{user_id}", admin, json={"suspended": False})).status_code == 200
+        assert (await _req("GET", "/api/auth/me", alice)).status_code == 401
+
+    asyncio.run(exercise())
+
+
+def test_expiry_only_removes_abandoned_upload_data(workspace_env: dict) -> None:
+    from backend.database.models import UploadSession
+    from backend.engines.uploads import cleanup_upload
+
+    actor = workspace_env["tokens"]["alice"]
+    upload = uuid4()
+    path = f"/api/uploads/{upload}"
+    payload = {"upload_id": str(upload), "filename": "parts.txt", "size_bytes": 3}
+    assert asyncio.run(_req("POST", "/api/uploads", actor, json=payload)).status_code == 200
+    part = {"part": ("part", b"one")}
+    assert asyncio.run(_req("PUT", path + "/parts/0", actor, files=part)).status_code == 200
+    conflict = {"part": ("part", b"two")}
+    assert asyncio.run(_req("PUT", path + "/parts/0", actor, files=conflict)).status_code == 409
+    with workspace_env["session_factory"]() as db:
+        assert not cleanup_upload(db, workspace_env["storage"])
+        session = db.get(UploadSession, upload)
+        session.updated_at = datetime.now(timezone.utc) - timedelta(days=2)
+        db.commit()
+        assert cleanup_upload(db, workspace_env["storage"])
+        assert session.state == "EXPIRED"
+    assert all(not store.objects for store in workspace_env["stores"].values())
+    assert asyncio.run(_req("POST", path + "/complete", actor)).status_code == 409

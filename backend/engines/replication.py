@@ -161,22 +161,13 @@ class ReplicationEngine:
         if reconcile_interval_seconds < 1 or integrity_interval_seconds < 1:
             raise ValueError("maintenance intervals must be positive")
         current_time = now or datetime.now(timezone.utc)
-        files = db.scalars(
-            select(FileMetadata).where(
-                FileMetadata.deleted_at.is_(None),
-                FileMetadata.upload_state == "UPLOADED",
-            )
+        versions = db.execute(
+            select(FileMetadata, FileVersion)
+            .join(FileVersion, FileVersion.file_id == FileMetadata.file_id)
+            .where(FileMetadata.deleted_at.is_(None), FileMetadata.upload_state == "UPLOADED")
         )
         scheduled = 0
-        for file in files:
-            version = db.scalar(
-                select(FileVersion).where(
-                    FileVersion.file_id == file.file_id,
-                    FileVersion.version_number == file.current_version,
-                )
-            )
-            if version is None:
-                continue
+        for file, version in versions:
             reconcile_bucket = int(current_time.timestamp()) // reconcile_interval_seconds
             integrity_bucket = int(current_time.timestamp()) // integrity_interval_seconds
             self.enqueue(
@@ -574,6 +565,7 @@ class ReplicationEngine:
                 target_engine = FileEngine(
                     target_config.object_store,
                     bucket=target_config.bucket,
+                    max_file_size_bytes=version.file_size,
                 )
                 target_spool = source_spool
                 target_spool.seek(0)
@@ -729,6 +721,12 @@ class ReplicationEngine:
                     replica.object_key,
                     version.checksum,
                 )
+            except S3Error as exc:
+                if exc.code not in {"NoSuchKey", "NoSuchObject"}:
+                    failures.append(f"Replica {replica.replica_id} could not be checked: {exc.code}")
+                    continue
+                verified = False
+                replica.error_message = "Object missing from storage"
             except ChecksumMismatchError as exc:
                 verified = False
                 replica.error_message = str(exc)[:2000]
@@ -806,8 +804,8 @@ class ReplicationEngine:
                 file=None,
                 now=now,
             )
-        if file.deleted_at is None:
-            job.last_error = "Cleanup skipped because the file is not soft-deleted"
+        if file.deleted_at is None or file.purged_at is None:
+            job.last_error = "Cleanup skipped because the file is recoverable"
             return self._complete_job(
                 db,
                 job=job,

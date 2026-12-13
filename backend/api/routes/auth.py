@@ -119,6 +119,8 @@ def register(
     payload: RegisterRequest,
     db: Session = Depends(get_db),
 ) -> UserResponse:
+    if is_configured_admin_email(str(payload.email)):
+        raise HTTPException(409, detail={"code": "ACCOUNT_ALREADY_EXISTS", "message": "This address is reserved."})
     try:
         user = access_engine.register_user(
             db,
@@ -263,7 +265,11 @@ def firebase_login(
         ) from exc
 
     is_admin_email = is_configured_admin_email(identity.email)
-    user = db.scalar(select(User).where(User.email == identity.email))
+    user = db.scalar(select(User).where(User.email == identity.email).with_for_update())
+    if user is not None and user.firebase_uid not in (None, identity.uid):
+        raise HTTPException(403, detail={"code": "IDENTITY_MISMATCH", "message": "This identity is not linked to the account."})
+    if (is_admin_email or (user is not None and (user.firebase_uid is None or user.role == "admin"))) and not identity.email_verified:
+        raise HTTPException(403, detail={"code": "VERIFY_EMAIL", "message": "Verify your email address before signing in."})
     if user is None and is_admin_email:
         base_name = re.sub(r"[^a-zA-Z0-9._-]", "_", identity.email.split("@")[0])[:80] or "admin"
         candidate = base_name
@@ -279,11 +285,11 @@ def firebase_login(
         )
         db.add(user)
         db.flush()
-    elif user is not None and is_admin_email and user.role != "admin":
+    elif user is not None and user.suspended_at is None and is_admin_email and user.role != "admin":
         user.role = "admin"
         db.flush()
 
-    if user is None or user.role not in _VALID_DFMS_ROLES:
+    if user is None or user.suspended_at is not None or user.role not in _VALID_DFMS_ROLES:
         record_audit_event(
             db,
             action="firebase_login_denied",
@@ -304,6 +310,12 @@ def firebase_login(
             },
         )
 
+    if user.firebase_uid is None:
+        user.firebase_uid = identity.uid
+        access_engine.revoke_user_sessions(db, user_id=user.user_id)
+        # Retire any legacy local password before allowing the linked identity to sign in.
+        user.password_hash = access_engine.hash_password(secrets.token_urlsafe(32))
+        db.flush()
     session, refresh_token = access_engine.create_refresh_session(
         db,
         user_id=user.user_id,
@@ -415,9 +427,10 @@ def firebase_register(
             candidate_username = f"{base_name}_{suffix}"
             suffix += 1
 
-    assigned_role = "admin" if is_configured_admin_email(identity.email) else "viewer"
+    assigned_role = "admin" if is_configured_admin_email(identity.email) and identity.email_verified else "viewer"
     user = User(
         username=candidate_username,
+        firebase_uid=identity.uid,
         email=identity.email,
         password_hash=access_engine.hash_password(secrets.token_urlsafe(32)),
         role=assigned_role,
@@ -493,6 +506,11 @@ def refresh(
             },
         )
 
+    user = db.get(User, session.user_id)
+    if user is None or user.suspended_at is not None:
+        db.rollback()
+        raise HTTPException(401, detail={"code": "INVALID_REFRESH_TOKEN", "message": "This account is unavailable."})
+
     record_audit_event(
         db,
         action="refresh_token_rotated",
@@ -521,6 +539,9 @@ def logout(
 ) -> Response:
     refresh_token = http_request.cookies.get(_REFRESH_COOKIE_NAME)
     request_id, client_ip = request_context_values(http_request)
+    claims = access_engine.decode_access_token_claims(http_request.headers["authorization"].split()[1])
+    if claims.session_id is not None:
+        access_engine.revoke_session_by_id(db, session_id=claims.session_id, user_id=user.user_id)
     if refresh_token:
         access_engine.revoke_refresh_session(db, refresh_token=refresh_token)
     record_audit_event(

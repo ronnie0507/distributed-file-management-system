@@ -63,7 +63,7 @@ def get_current_user(
         )
 
     user = db.scalar(select(User).where(User.user_id == claims.user_id))
-    if user is None:
+    if user is None or user.suspended_at is not None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             headers={"WWW-Authenticate": "Bearer"},

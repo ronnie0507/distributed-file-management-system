@@ -14,7 +14,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 try:
     from .api.rate_limit import RateLimiter, RedisRateLimiter, rate_policy
-    from .api.routes import activity, auth, files, folders, health, nodes
+    from .api.routes import activity, admin, auth, files, folders, health, nodes, uploads
     from .engines.access import access_engine
     from .observability import (
         HTTP_REQUESTS,
@@ -25,7 +25,7 @@ try:
     )
 except ImportError:
     from api.rate_limit import RateLimiter, RedisRateLimiter, rate_policy
-    from api.routes import activity, auth, files, folders, health, nodes
+    from api.routes import activity, admin, auth, files, folders, health, nodes, uploads
     from engines.access import access_engine
     from observability import (
         HTTP_REQUESTS,
@@ -78,7 +78,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=list(_CORS_ORIGINS),
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
     expose_headers=["X-Request-ID"],
 )
@@ -87,7 +87,9 @@ app.include_router(health.router)
 app.include_router(auth.router)
 app.include_router(folders.router)
 app.include_router(files.router)
+app.include_router(uploads.router)
 app.include_router(activity.router)
+app.include_router(admin.router)
 app.include_router(nodes.router)
 
 
@@ -180,14 +182,16 @@ async def request_and_rate_limit_middleware(request: Request, call_next):
             int((perf_counter() - started_at) * 1000),
         )
         duration_seconds = (perf_counter() - started_at)
+        route = request.scope.get("route")
+        metric_path = getattr(route, "path", "unmatched")
         HTTP_REQUESTS.labels(
             method=request.method,
-            path=request.url.path,
+            path=metric_path,
             status=str(response.status_code),
         ).inc()
         HTTP_REQUEST_DURATION.labels(
             method=request.method,
-            path=request.url.path,
+            path=metric_path,
         ).observe(duration_seconds)
         return response
     finally:

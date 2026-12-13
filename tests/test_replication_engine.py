@@ -667,7 +667,7 @@ def test_integrity_verification_marks_corruption_and_queues_repair(
     ) == 1
 
 
-def test_cleanup_job_deletes_objects_only_after_soft_deletion(
+def test_cleanup_job_deletes_objects_only_after_purge(
     replication_environment: ReplicationEnvironment,
 ) -> None:
     environment = replication_environment
@@ -679,6 +679,7 @@ def test_cleanup_job_deletes_objects_only_after_soft_deletion(
     )
     assert source is not None and version is not None
     environment.file.deleted_at = datetime.now(timezone.utc)
+    environment.file.purged_at = environment.file.deleted_at
     cleanup = environment.replication.enqueue(
         environment.db,
         file_id=environment.file.file_id,

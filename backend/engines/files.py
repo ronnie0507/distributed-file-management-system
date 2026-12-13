@@ -15,6 +15,7 @@ from urllib3.response import BaseHTTPResponse
 
 DEFAULT_BUCKET = "distributed-files"
 MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024
+MAX_RESUMABLE_UPLOAD_BYTES = 1024 * 1024 * 1024
 _CHUNK_SIZE_BYTES = 1024 * 1024
 
 
@@ -78,6 +79,8 @@ class FileEngine:
         source: IO[bytes],
         content_type: str | None,
         quarantine: bool = False,
+        destination_key: str | None = None,
+        expected_checksum: str | None = None,
     ) -> StoredContent:
         if version_number < 1:
             raise ValueError("version_number must be positive")
@@ -101,7 +104,9 @@ class FileEngine:
                 raise ValueError("file content must not be empty")
 
             digest = checksum.hexdigest()
-            object_key = (
+            if expected_checksum is not None and digest != expected_checksum:
+                raise ChecksumMismatchError("Source does not match its SHA-256 checksum")
+            object_key = destination_key or (
                 self.quarantine_object_key(
                     file_id=file_id,
                     version_number=version_number,

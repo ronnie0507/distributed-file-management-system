@@ -433,3 +433,15 @@ def test_configured_admin_email_resolves_to_admin_role(
     body = resp.json()
     assert body["user"]["email"] == "admin@example.com"
     assert body["user"]["role"] == "admin"
+
+
+def test_firebase_admin_requires_verified_email_and_bound_uid(
+    firebase_env: sessionmaker, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        auth_routes, "verify_firebase_id_token",
+        lambda token: FirebaseIdentity(uid=token, email="admin@dfms.local", email_verified=token != "unverified"),
+    )
+    assert asyncio.run(_post_firebase("unverified")).status_code == 403
+    assert asyncio.run(_post_firebase("original")).status_code == 200
+    assert asyncio.run(_post_firebase("other")).status_code == 403

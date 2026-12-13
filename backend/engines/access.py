@@ -93,7 +93,10 @@ class AccessEngine:
         user = db.scalar(
             select(User).where(User.email == email.strip().lower())
         )
-        if user is None or not self.verify_password(password, user.password_hash):
+        if (
+            user is None or user.suspended_at is not None or user.firebase_uid is not None
+            or not self.verify_password(password, user.password_hash)
+        ):
             return None
         return user
 
@@ -219,6 +222,18 @@ class AccessEngine:
         db.add(replacement)
         db.flush()
         return replacement, raw_token, False
+
+    def revoke_user_sessions(self, db: Session, *, user_id: UUID) -> int:
+        result = db.execute(update(RefreshSession).where(
+            RefreshSession.user_id == user_id, RefreshSession.revoked_at.is_(None),
+        ).values(revoked_at=datetime.now(timezone.utc)))
+        return result.rowcount
+
+    def revoke_session_by_id(self, db: Session, *, session_id: UUID, user_id: UUID) -> None:
+        db.execute(update(RefreshSession).where(
+            RefreshSession.session_id == session_id, RefreshSession.user_id == user_id,
+            RefreshSession.revoked_at.is_(None),
+        ).values(revoked_at=datetime.now(timezone.utc)))
 
     def revoke_refresh_session(
         self,

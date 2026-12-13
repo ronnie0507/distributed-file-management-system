@@ -418,6 +418,9 @@ def test_file_metadata_and_delete_are_owner_scoped(api_client) -> None:
     assert deleted.status_code == 204
     assert client.get(f"/api/files/{file_id}", headers=headers).status_code == 404
     with session_factory() as db:
+        assert db.scalar(select(ReplicationJob).where(ReplicationJob.job_type == "CLEANUP")) is None
+    assert client.delete(f"/api/files/{file_id}/permanent", headers=headers).status_code == 204
+    with session_factory() as db:
         cleanup_job = db.scalar(
             select(ReplicationJob).where(ReplicationJob.job_type == "CLEANUP")
         )

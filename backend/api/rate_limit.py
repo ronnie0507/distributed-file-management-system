@@ -65,10 +65,14 @@ def rate_policy(method: str, path: str) -> RatePolicy | None:
         return RatePolicy("refresh", limit=20, window_seconds=60)
     if method == "POST" and path == "/api/files/upload":
         return RatePolicy("upload", limit=10, window_seconds=3600)
+    if method == "POST" and path == "/api/uploads":
+        return RatePolicy("start-upload", limit=60, window_seconds=60)
+    if path.startswith("/api/uploads/"):
+        return RatePolicy("upload-session", limit=300, window_seconds=60)
     if method == "GET" and path == "/api/files":
         return RatePolicy("list-files", limit=120, window_seconds=60)
     if method == "GET" and path.endswith("/download"):
         return RatePolicy("download", limit=120, window_seconds=60)
-    if path.startswith("/api/nodes/"):
+    if path.startswith(("/api/nodes/", "/api/admin/")):
         return RatePolicy("admin-api", limit=60, window_seconds=60)
     return None

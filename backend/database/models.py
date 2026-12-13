@@ -37,6 +37,8 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
     password_hash: Mapped[str] = mapped_column(Text, nullable=False)
     role: Mapped[str] = mapped_column(String(30), nullable=False, default="viewer")
+    firebase_uid: Mapped[str | None] = mapped_column(String(128), unique=True)
+    suspended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -134,6 +136,7 @@ class FileMetadata(Base):
         ForeignKey("folders.folder_id", ondelete="SET NULL"),
         nullable=True,
     )
+    revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     filename: Mapped[str] = mapped_column(Text, nullable=False)
     checksum: Mapped[str] = mapped_column(String(64), nullable=False)
     file_size: Mapped[int] = mapped_column(BigInteger, nullable=False)
@@ -191,6 +194,27 @@ class Folder(Base):
         onupdate=func.now(),
     )
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class UploadSession(Base):
+    __tablename__ = "upload_sessions"
+    __table_args__ = (
+        CheckConstraint("size_bytes > 0", name="upload_sessions_size_check"),
+        Index("idx_upload_sessions_cleanup", "state", "updated_at"),
+    )
+
+    upload_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    owner_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("users.user_id"))
+    node_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("storage_nodes.node_id"))
+    folder_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), ForeignKey("folders.folder_id"))
+    target_file_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), ForeignKey("files.file_id"))
+    expected_version: Mapped[int | None] = mapped_column(Integer)
+    filename: Mapped[str] = mapped_column(String(255))
+    mime_type: Mapped[str] = mapped_column(String(255))
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    part_checksums: Mapped[list[str]] = mapped_column(JSON, default=list)
+    state: Mapped[str] = mapped_column(String(16), default="PENDING")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class UserStar(Base):

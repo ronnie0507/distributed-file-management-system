@@ -33,6 +33,7 @@ if __package__ == "backend.workers":
     from ..engines.outbox import outbox_engine
     from ..engines.replication import ReplicationEngine, replication_engine
     from ..engines.storage import StorageRegistry, create_storage_registry
+    from ..engines.uploads import cleanup_upload
     from ..messaging.rabbitmq import (
         JobMessage,
         PermanentJobError,
@@ -59,6 +60,7 @@ else:
     from engines.outbox import outbox_engine
     from engines.replication import ReplicationEngine, replication_engine
     from engines.storage import StorageRegistry, create_storage_registry
+    from engines.uploads import cleanup_upload
     from messaging.rabbitmq import (
         JobMessage,
         PermanentJobError,
@@ -219,6 +221,9 @@ class ReplicationWorker:
                             self._engine.schedule_maintenance(db)
                             outbox_engine.reconcile_jobs(db)
                             db.commit()
+                            for _ in range(4):
+                                if not cleanup_upload(db, self._storage):
+                                    break
                         last_maintenance = time.monotonic()
                 else:
                     self._register_storage_membership(coordinator)

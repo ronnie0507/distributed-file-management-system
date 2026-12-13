@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 import os
+import re
 from typing import Literal
 from urllib.parse import quote
 from uuid import UUID, uuid4
@@ -48,6 +49,7 @@ if __package__ == "backend.api.routes":
         FileEngine,
         FileTooLargeError,
         MAX_FILE_SIZE_BYTES,
+        StoredContent,
     )
     from ...engines.metadata import metadata_engine
     from ...engines.replication import replication_engine
@@ -69,7 +71,7 @@ else:
     from engines.audit import record_audit_event
     from engines.distribution import InsufficientHealthyNodesError, distribution_engine
     from engines.files import ChecksumMismatchError, FileEngine, FileTooLargeError
-    from engines.files import MAX_FILE_SIZE_BYTES
+    from engines.files import MAX_FILE_SIZE_BYTES, StoredContent
     from engines.metadata import metadata_engine
     from engines.replication import replication_engine
     from engines.storage import StorageRegistry
@@ -88,6 +90,7 @@ class FileSummary(BaseModel):
     file_size: int
     mime_type: str | None
     current_version: int
+    revision: int
     upload_state: str
     availability_state: str
     replication_factor: int
@@ -98,6 +101,7 @@ class FileSummary(BaseModel):
 
 
 class UpdateFileRequest(BaseModel):
+    expected_revision: int | None = Field(default=None, ge=1)
     filename: str | None = Field(default=None, min_length=1, max_length=255)
     folder_id: UUID | None = None
     move_to_root: bool = False
@@ -109,8 +113,8 @@ class SharePermissionRequest(BaseModel):
     expires_at: datetime | None = None
 
 
-class RestoreRequest(BaseModel):
-    version_number: int = Field(default=1, ge=1)
+class RestoreVersionRequest(BaseModel):
+    expected_version: int = Field(ge=1)
 
 
 def _user_starred_ids(db: Session, user_id: UUID) -> set[UUID]:
@@ -130,6 +134,33 @@ def _serialize_file(
     if extra:
         payload.update(extra)
     return payload
+
+
+def publish_version(
+    db: Session, request: Request, actor: User, file: FileMetadata,
+    version: FileVersion, node_id: UUID, stored: StoredContent,
+    *, action: str = "file_upload",
+) -> None:
+    db.flush()
+    db.add(FileReplica(
+        file_id=file.file_id, version_id=version.version_id, node_id=node_id,
+        object_key=stored.object_key, checksum=stored.checksum, status="VERIFIED",
+        checksum_verified_at=datetime.now(timezone.utc),
+    ))
+    file.availability_state = "AVAILABLE" if file.replication_factor == 1 else "DEGRADED"
+    if version.version_number > 1:
+        file.revision += 1
+    replication_engine.enqueue(
+        db, file_id=file.file_id, version_id=version.version_id,
+        target_count=file.replication_factor,
+        idempotency_key=f"file:{file.file_id}:version:{version.version_number}:replicas:{file.replication_factor}",
+    )
+    record_audit_event(
+        db, action=action, resource_type="file", actor_user_id=actor.user_id,
+        resource_id=file.file_id, ip_address=getattr(request.state, "client_ip", None),
+        request_id=getattr(request.state, "request_id", None),
+        details={"size_bytes": stored.size_bytes, "outcome": "accepted", "version": version.version_number},
+    )
 
 
 @router.post("/upload", status_code=status.HTTP_201_CREATED)
@@ -199,7 +230,9 @@ def upload_file(
             },
         ) from exc
 
-    resolved_content_type = (file.content_type or "application/octet-stream").strip()
+    resolved_content_type = (file.content_type or "application/octet-stream").split(";")[0].strip()
+    if len(resolved_content_type) > 255 or not re.fullmatch(r"[a-zA-Z0-9!#$&^_.+-]+/[a-zA-Z0-9!#$&^_.+-]+", resolved_content_type):
+        resolved_content_type = "application/octet-stream"
     try:
         file_engine = FileEngine(
             primary_config.object_store,
@@ -264,35 +297,7 @@ def upload_file(
         )
         if version is None:
             raise RuntimeError("The initial file version was not persisted")
-        db.add(
-            FileReplica(
-                file_id=file_id,
-                version_id=version.version_id,
-                node_id=targets[0].node_id,
-                object_key=stored.object_key,
-                checksum=stored.checksum,
-                status="VERIFIED",
-                checksum_verified_at=datetime.now(timezone.utc),
-            )
-        )
-        record.availability_state = "DEGRADED"
-        replication_engine.enqueue(
-            db,
-            file_id=file_id,
-            version_id=version.version_id,
-            target_count=len(targets),
-            idempotency_key=f"file:{file_id}:version:1:replicas:{len(targets)}",
-        )
-        record_audit_event(
-            db,
-            action="file_upload",
-            resource_type="file",
-            actor_user_id=current_user.user_id,
-            resource_id=file_id,
-            ip_address=getattr(request.state, "client_ip", None),
-            request_id=getattr(request.state, "request_id", None),
-            details={"size_bytes": stored.size_bytes, "outcome": "accepted", "filename": filename},
-        )
+        publish_version(db, request, current_user, record, version, targets[0].node_id, stored)
         db.commit()
     except SQLAlchemyError as database_error:
         db.rollback()
@@ -321,6 +326,9 @@ def list_files(
     owner_id: UUID | None = Query(default=None),
     folder_id: UUID | None = Query(default=None),
     root_only: bool = Query(default=False),
+    checksum: str | None = Query(default=None, pattern="^[0-9a-f]{64}$"),
+    created_after: datetime | None = None,
+    created_before: datetime | None = None,
     mime_prefix: str | None = Query(default=None, max_length=64),
     sort_by: Literal["created_at", "updated_at", "filename", "file_size"] = Query(
         default="created_at"
@@ -349,6 +357,12 @@ def list_files(
         filters.append(FileMetadata.folder_id == folder_id)
     elif root_only:
         filters.append(FileMetadata.folder_id.is_(None))
+    if checksum:
+        filters.append(FileMetadata.checksum == checksum)
+    if created_after:
+        filters.append(FileMetadata.created_at >= created_after)
+    if created_before:
+        filters.append(FileMetadata.created_at < created_before)
     if mime_prefix:
         filters.append(FileMetadata.mime_type.ilike(f"{mime_prefix.strip()}%"))
 
@@ -437,6 +451,12 @@ def list_starred_files(
         FileMetadata.deleted_at.is_(None),
         FileMetadata.purged_at.is_(None),
     )
+    if current_user.role != "admin":
+        visible_shares = select(Permission.file_id).where(
+            Permission.user_id == current_user.user_id,
+            or_(Permission.expires_at.is_(None), Permission.expires_at > datetime.now(timezone.utc)),
+        )
+        filters += (or_(FileMetadata.owner_id == current_user.user_id, FileMetadata.file_id.in_(visible_shares)),)
     total = int(
         db.scalar(
             select(func.count())
@@ -596,6 +616,14 @@ def get_file_metadata(
         if version is not None
         else []
     )
+    can_edit = access_engine.can_access_file(db, user=current_user, file_id=file_id, required_role="editor")
+    duplicate_count = db.scalar(select(func.count()).select_from(FileMetadata).where(
+        FileMetadata.owner_id == current_user.user_id, FileMetadata.file_id != file_id,
+        FileMetadata.checksum == file.checksum, FileMetadata.deleted_at.is_(None),
+    ))
+    record_audit_event(db, action="file_viewed", resource_type="file",
+                       actor_user_id=current_user.user_id, resource_id=file_id)
+    db.commit()
     starred_ids = _user_starred_ids(db, current_user.user_id)
     return _serialize_file(
         file,
@@ -604,6 +632,8 @@ def get_file_metadata(
             "owner_id": str(file.owner_id),
             "owner_username": owner.username if owner else None,
             "owner_email": owner.email if owner else None,
+            "can_edit": can_edit,
+            "duplicate_count": duplicate_count,
             "replicas": [
                 {
                     "replica_id": str(replica.replica_id),
@@ -630,7 +660,7 @@ def update_file(
             FileMetadata.file_id == file_id,
             FileMetadata.deleted_at.is_(None),
             FileMetadata.purged_at.is_(None),
-        )
+        ).with_for_update()
     )
     if file is None or not access_engine.can_access_file(
         db, user=current_user, file_id=file_id, required_role="editor"
@@ -640,6 +670,9 @@ def update_file(
             detail={"code": "FILE_NOT_FOUND", "message": "File not found."},
         )
 
+    if payload.expected_revision is not None and payload.expected_revision != file.revision:
+        raise HTTPException(409, detail={"code": "EDIT_CONFLICT", "message": "This file changed. Refresh before editing."})
+    file.revision += 1
     if payload.filename is not None:
         try:
             file.filename = FileEngine.sanitize_filename(payload.filename)
@@ -741,7 +774,7 @@ def move_to_trash(
             FileMetadata.file_id == file_id,
             FileMetadata.deleted_at.is_(None),
             FileMetadata.purged_at.is_(None),
-        )
+        ).with_for_update()
     )
     if file is None or (file.owner_id != current_user.user_id and current_user.role != "admin"):
         raise HTTPException(
@@ -750,6 +783,7 @@ def move_to_trash(
         )
     now = datetime.now(timezone.utc)
     file.deleted_at = now
+    file.revision += 1
     file.updated_at = now
     record_audit_event(
         db,
@@ -776,7 +810,7 @@ def restore_file(
             FileMetadata.file_id == file_id,
             FileMetadata.deleted_at.is_not(None),
             FileMetadata.purged_at.is_(None),
-        )
+        ).with_for_update()
     )
     if file is None or (file.owner_id != current_user.user_id and current_user.role != "admin"):
         raise HTTPException(
@@ -784,6 +818,7 @@ def restore_file(
             detail={"code": "FILE_NOT_FOUND", "message": "Trashed file not found."},
         )
     file.deleted_at = None
+    file.revision += 1
     file.updated_at = datetime.now(timezone.utc)
     record_audit_event(
         db,
@@ -810,7 +845,7 @@ def permanent_delete_file(
         select(FileMetadata).where(
             FileMetadata.file_id == file_id,
             FileMetadata.purged_at.is_(None),
-        )
+        ).with_for_update()
     )
     if file is None or (file.owner_id != current_user.user_id and current_user.role != "admin"):
         raise HTTPException(
@@ -819,7 +854,12 @@ def permanent_delete_file(
         )
     now = datetime.now(timezone.utc)
     if file.deleted_at is None:
-        file.deleted_at = now
+        raise HTTPException(409, detail={"code": "TRASH_REQUIRED", "message": "Move this file to trash first."})
+    deleted = file.deleted_at
+    if deleted.tzinfo is None:
+        deleted = deleted.replace(tzinfo=timezone.utc)
+    if now < deleted + timedelta(days=int(os.getenv("TRASH_RETENTION_DAYS", "0"))):
+        raise HTTPException(409, detail={"code": "RETENTION_ACTIVE", "message": "This file is still in its retention window."})
     file.purged_at = now
     file.updated_at = now
 
@@ -865,20 +905,6 @@ def delete_file(
         raise HTTPException(
             status_code=404,
             detail={"code": "FILE_NOT_FOUND", "message": "File not found."},
-        )
-    versions = db.scalars(
-        select(FileVersion).where(FileVersion.file_id == file_id)
-    )
-    for version in versions:
-        replication_engine.enqueue(
-            db,
-            file_id=file_id,
-            version_id=version.version_id,
-            target_count=1,
-            idempotency_key=(
-                f"file:{file_id}:version:{version.version_number}:cleanup"
-            ),
-            job_type="CLEANUP",
         )
     record_audit_event(
         db,
@@ -947,7 +973,7 @@ def share_file(
             FileMetadata.file_id == file_id,
             FileMetadata.deleted_at.is_(None),
             FileMetadata.purged_at.is_(None),
-        )
+        ).with_for_update()
     )
     if file is None or (file.owner_id != current_user.user_id and current_user.role != "admin"):
         raise HTTPException(
@@ -1018,7 +1044,7 @@ def revoke_file_permission(
             FileMetadata.file_id == file_id,
             FileMetadata.deleted_at.is_(None),
             FileMetadata.purged_at.is_(None),
-        )
+        ).with_for_update()
     )
     if file is None or (file.owner_id != current_user.user_id and current_user.role != "admin"):
         raise HTTPException(
@@ -1058,6 +1084,7 @@ def download_file(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     storage: StorageRegistry = Depends(get_storage_registry),
+    version_number: int | None = Query(default=None, ge=1),
 ) -> Response:
     if not access_engine.can_access_file(
         db, user=current_user, file_id=file_id, required_role="viewer"
@@ -1089,7 +1116,7 @@ def download_file(
     version = db.scalar(
         select(FileVersion).where(
             FileVersion.file_id == file.file_id,
-            FileVersion.version_number == file.current_version,
+            FileVersion.version_number == (version_number or file.current_version),
         )
     )
     if version is None:
@@ -1100,6 +1127,7 @@ def download_file(
                 "message": "No current file version is available.",
             },
         )
+    byte_range = parse_range(request.headers.get("range"), version.file_size)
     heartbeat_cutoff = datetime.now(timezone.utc) - timedelta(
         seconds=int(os.getenv("STORAGE_HEARTBEAT_TTL_SECONDS", "60"))
     )
@@ -1180,24 +1208,114 @@ def download_file(
         ip_address=getattr(request.state, "client_ip", None),
         request_id=getattr(request.state, "request_id", None),
     )
-    db.commit()
+    try:
+        db.commit()
+    except SQLAlchemyError:
+        verified_content.close()
+        raise
+
+    headers = {
+        "Content-Disposition": f"attachment; filename*=UTF-8''{quote(file.filename, safe='')}",
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "private, no-store",
+    }
+    start, end = byte_range or (0, version.file_size - 1)
+    length = end - start + 1
+    headers["Content-Length"] = str(length)
+    if byte_range is not None:
+        headers["Content-Range"] = f"bytes {start}-{end}/{version.file_size}"
 
     def content_stream():
         try:
-            while chunk := verified_content.read(1024 * 1024):
+            verified_content.seek(start)
+            remaining = length
+            while remaining and (chunk := verified_content.read(min(remaining, 1024 * 1024))):
+                remaining -= len(chunk)
                 yield chunk
         finally:
             verified_content.close()
 
     return StreamingResponse(
-        content_stream(),
-        media_type=file.mime_type or "application/octet-stream",
-        headers={
-            "Content-Disposition": (
-                f"attachment; filename*=UTF-8''{quote(file.filename, safe='')}"
-            )
-        },
+        content_stream(), status_code=206 if byte_range is not None else 200,
+        media_type=file.mime_type or "application/octet-stream", headers=headers,
     )
+
+
+def parse_range(header: str | None, size: int) -> tuple[int, int] | None:
+    if header is None:
+        return None
+    match = re.fullmatch(r"bytes=([0-9]{0,20})-([0-9]{0,20})", header)
+    if match is not None and size > 0:
+        first, last = match.groups()
+        if first:
+            start = int(first)
+            end = min(int(last), size - 1) if last else size - 1
+            if start <= end:
+                return start, end
+        elif last and int(last) > 0:
+            return max(size - int(last), 0), size - 1
+    raise HTTPException(
+        status_code=416, headers={"Content-Range": f"bytes */{size}"},
+        detail={"code": "INVALID_RANGE", "message": "A single satisfiable byte range is required."},
+    )
+
+
+@router.post("/{file_id}/versions/{version_number}/restore", response_model=FileSummary)
+def restore_version(
+    file_id: UUID, version_number: int, payload: RestoreVersionRequest, request: Request,
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+    storage: StorageRegistry = Depends(get_storage_registry),
+) -> FileSummary:
+    file = db.scalar(select(FileMetadata).where(
+        FileMetadata.file_id == file_id, FileMetadata.deleted_at.is_(None),
+        FileMetadata.purged_at.is_(None),
+    ).with_for_update())
+    if file is None or not access_engine.can_access_file(
+        db, user=current_user, file_id=file_id, required_role="editor",
+    ):
+        raise HTTPException(404, detail={"code": "FILE_NOT_FOUND", "message": "File not found."})
+    if file.current_version != payload.expected_version:
+        raise HTTPException(409, detail={"code": "VERSION_CONFLICT", "message": "The current version changed."})
+    if file.current_version == version_number:
+        return FileSummary.model_validate(file)
+    source = db.scalar(select(FileVersion).where(
+        FileVersion.file_id == file_id, FileVersion.version_number == version_number,
+    ))
+    if source is None:
+        raise HTTPException(404, detail={"code": "VERSION_NOT_FOUND", "message": "Version not found."})
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=int(os.getenv("STORAGE_HEARTBEAT_TTL_SECONDS", "60")))
+    replicas = db.scalars(select(FileReplica).join(StorageNode).where(
+        FileReplica.version_id == source.version_id, FileReplica.status == "VERIFIED",
+        StorageNode.status == "healthy", StorageNode.last_heartbeat_at >= cutoff,
+    ).order_by(FileReplica.checksum_verified_at.desc()))
+    version = FileVersion(
+        file_id=file_id, version_number=file.current_version + 1, checksum=source.checksum,
+        file_size=source.file_size, created_by=current_user.user_id,
+    )
+    db.add(version)
+    file.current_version = version.version_number
+    file.checksum = source.checksum
+    file.file_size = source.file_size
+    for replica in replicas:
+        try:
+            config = storage.for_node(db.get(StorageNode, replica.node_id))
+            engine = FileEngine(config.object_store, bucket=config.bucket, max_file_size_bytes=source.file_size)
+            with engine.open_verified_content(replica.object_key, source.checksum) as content:
+                restored = engine.store_content(
+                    file_id=file_id, version_number=version.version_number, source=content,
+                    content_type=file.mime_type, expected_checksum=source.checksum,
+                )
+            break
+        except (ChecksumMismatchError, HTTPError, S3Error, OSError, ValueError):
+            continue
+    else:
+        raise HTTPException(503, detail={"code": "VERSION_UNAVAILABLE", "message": "This version could not be restored from storage."})
+    publish_version(
+        db, request, current_user, file, version, replica.node_id, restored,
+        action="file_version_restored",
+    )
+    db.commit()
+    return FileSummary.model_validate(file)
 
 
 @router.get("/{file_id}/versions")
