@@ -27,7 +27,7 @@ export function FilePreviewModal({
 
   useEffect(() => {
     if (!file || !accessToken) return;
-    const supported = isPreviewSupported(file.mime_type, file.filename);
+    const supported = file.file_size <= 25 * 1024 * 1024 && isPreviewSupported(file.mime_type, file.filename);
     if (!supported) return;
 
     let revokedUrl: string | null = null;
@@ -72,7 +72,7 @@ export function FilePreviewModal({
   if (!file) return null;
 
   const category = getFileCategory(file.mime_type, file.filename);
-  const supported = isPreviewSupported(file.mime_type, file.filename);
+  const supported = file.file_size <= 25 * 1024 * 1024 && isPreviewSupported(file.mime_type, file.filename);
 
   return (
     <div
@@ -119,7 +119,7 @@ export function FilePreviewModal({
             <div className="max-w-sm text-center">
               <FileWarning className="mx-auto h-10 w-10 text-slate-400" />
               <h3 className="mt-3 text-sm font-semibold text-slate-900">
-                Preview unavailable for this format
+                Preview unavailable for this file
               </h3>
               <p className="mt-1 text-xs text-slate-500">
                 Download the file to open it locally on your device.

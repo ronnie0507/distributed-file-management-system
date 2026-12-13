@@ -9,18 +9,26 @@ import {
   X,
 } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
-import { getFileDetail, listFileVersions } from "../../lib/api";
+import { useUploads } from "../../context/UploadContext";
+import { useToast } from "../../context/ToastContext";
+import { downloadFileBlob, getFileDetail, listFileVersions, restoreFileVersion } from "../../lib/api";
 import { formatBytes, formatDateTime, getEffectiveMime } from "../../lib/format";
 import type { FileDetail, FileVersionItem } from "../../types/dfms";
 
 export function FileDetailsDrawer({
   fileId,
+  onRestored,
   onClose,
 }: {
   fileId: string | null;
+  onRestored?: () => void;
   onClose: () => void;
 }) {
   const { accessToken } = useAuth();
+  const { enqueueVersion, uploadRevision } = useUploads();
+  const { pushToast } = useToast();
+  const [restoring, setRestoring] = useState(false);
+  const [revision, setRevision] = useState(0);
   const [detail, setDetail] = useState<FileDetail | null>(null);
   const [versions, setVersions] = useState<FileVersionItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -55,9 +63,40 @@ export function FileDetailsDrawer({
     return () => {
       active = false;
     };
-  }, [fileId, accessToken]);
+  }, [fileId, accessToken, uploadRevision, revision]);
 
   if (!fileId) return null;
+  const canEdit = detail?.can_edit;
+
+  async function restore(version: number) {
+    if (!detail || !accessToken || restoring) return;
+    setRestoring(true);
+    try {
+      await restoreFileVersion(accessToken, detail.file_id, version, detail.current_version);
+      setRevision((value) => value + 1);
+      onRestored?.();
+      pushToast("success", `Restored version ${version} as a new version.`);
+    } catch (err) {
+      pushToast("error", err instanceof Error ? err.message : "Could not restore this version.");
+    } finally {
+      setRestoring(false);
+    }
+  }
+
+  async function download(version: number) {
+    if (!detail || !accessToken) return;
+    try {
+      const blob = await downloadFileBlob(accessToken, detail.file_id, version);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = detail.filename;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      pushToast("error", err instanceof Error ? err.message : "Could not download this version.");
+    }
+  }
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/30 backdrop-blur-xs">
@@ -155,6 +194,11 @@ export function FileDetailsDrawer({
                       {detail.availability_state}
                     </span>
                   </div>
+                  {detail.duplicate_count > 0 && (
+                    <p className="mt-2 font-medium text-indigo-700">
+                      Other files with identical content in your workspace · {detail.duplicate_count}
+                    </p>
+                  )}
                   <p className="mt-2.5 text-[11px] text-slate-500">SHA-256 Digest</p>
                   <p className="mt-0.5 break-all font-mono text-[11px] text-slate-700">
                     {detail.checksum}
@@ -206,7 +250,7 @@ export function FileDetailsDrawer({
                   {versions.map((v) => (
                     <div
                       key={v.version_id}
-                      className="flex items-center justify-between rounded-xl border border-slate-200 px-3.5 py-2 text-xs"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 px-3.5 py-2 text-xs"
                     >
                       <span className="font-medium text-slate-800">
                         v{v.version_number}
@@ -214,9 +258,31 @@ export function FileDetailsDrawer({
                       <span className="text-slate-500">
                         {formatBytes(v.file_size)} • {formatDateTime(v.created_at)}
                       </span>
+                      <button type="button" className="text-indigo-700" onClick={() => void download(v.version_number)}>
+                        Download
+                      </button>
+                      {canEdit && v.version_number !== detail.current_version && (
+                        <button type="button" disabled={restoring} className="text-indigo-700 disabled:opacity-60" onClick={() => void restore(v.version_number)}>
+                          Restore
+                        </button>
+                      )}
                     </div>
                   ))}
                 </div>
+                {canEdit && (
+                  <label className="mt-3 block text-xs font-medium text-slate-700">
+                    Upload a new version
+                    <input
+                      className="mt-1 block w-full text-xs"
+                      type="file"
+                      onChange={(event) => {
+                        const file = event.currentTarget.files?.[0];
+                        if (file) enqueueVersion(file, { fileId: detail.file_id, expectedVersion: detail.current_version });
+                        event.currentTarget.value = "";
+                      }}
+                    />
+                  </label>
+                )}
               </div>
             </>
           ) : null}

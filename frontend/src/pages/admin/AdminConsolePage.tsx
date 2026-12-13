@@ -1,3 +1,4 @@
+import { AccountManagement } from "./AccountManagement";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
   Activity,
@@ -456,6 +457,7 @@ export function AdminConsolePage() {
         </div>
       )}
 
+      {accessToken && <AccountManagement accessToken={accessToken} />}
       <FileDetailsDrawer
         fileId={detailFileId}
         onClose={() => setDetailFileId(null)}

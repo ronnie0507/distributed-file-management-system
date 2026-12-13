@@ -3,22 +3,26 @@ import {
   useCallback,
   useContext,
   useMemo,
+  useEffect,
   useRef,
   useState,
   type ReactNode,
 } from "react";
 import { useAuth } from "./AuthContext";
 import { useToast } from "./ToastContext";
-import { uploadFileWithProgress } from "../lib/api";
+import { cancelUpload, uploadFileWithProgress } from "../lib/api";
 
-export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+export const MAX_UPLOAD_BYTES = 1024 * 1024 * 1024;
+
+type VersionTarget = { fileId: string; expectedVersion: number };
 
 export interface UploadTask {
   id: string;
   file: File;
   folderId: string | null;
   progress: number;
-  status: "uploading" | "completed" | "failed" | "cancelled";
+  versionTarget?: VersionTarget;
+  status: "queued" | "uploading" | "completed" | "failed" | "cancelled";
   error?: string;
 }
 
@@ -26,6 +30,7 @@ interface UploadContextValue {
   tasks: UploadTask[];
   uploadRevision: number;
   enqueueUploads: (files: File[], folderId?: string | null) => void;
+  enqueueVersion: (file: File, target: VersionTarget) => void;
   retryTask: (taskId: string) => void;
   cancelTask: (taskId: string) => void;
   clearCompleted: () => void;
@@ -34,14 +39,25 @@ interface UploadContextValue {
 const UploadContext = createContext<UploadContextValue | null>(null);
 
 export function UploadProvider({ children }: { children: ReactNode }) {
+  const { user } = useAuth();
+  return <AccountUploads key={user?.user_id ?? "signed-out"}>{children}</AccountUploads>;
+}
+
+function AccountUploads({ children }: { children: ReactNode }) {
   const { accessToken } = useAuth();
   const { pushToast } = useToast();
   const [tasks, setTasks] = useState<UploadTask[]>([]);
   const [uploadRevision, setUploadRevision] = useState(0);
   const controllersRef = useRef<Map<string, AbortController>>(new Map());
 
+  useEffect(() => {
+    const active = controllersRef.current;
+    return () => active.forEach((controller) => controller.abort());
+  }, []);
+
   const runUpload = useCallback(
-    async (taskId: string, file: File, folderId: string | null) => {
+    async ({ id: taskId, file, folderId, versionTarget }: UploadTask) => {
+      if (controllersRef.current.has(taskId)) return;
       if (!accessToken) {
         setTasks((prev) =>
           prev.map((t) =>
@@ -69,11 +85,11 @@ export function UploadProvider({ children }: { children: ReactNode }) {
         setTasks((prev) =>
           prev.map((t) =>
             t.id === taskId
-              ? { ...t, status: "failed", error: "Exceeds 25 MB maximum file size." }
+              ? { ...t, status: "failed", error: "Exceeds the 1 GiB file size limit." }
               : t,
           ),
         );
-        pushToast("error", `${file.name}: Exceeds 25 MB limit.`);
+        pushToast("error", `${file.name}: Exceeds the 1 GiB limit.`);
         return;
       }
 
@@ -81,8 +97,9 @@ export function UploadProvider({ children }: { children: ReactNode }) {
       controllersRef.current.set(taskId, controller);
 
       try {
-        await uploadFileWithProgress(accessToken, file, {
+        await uploadFileWithProgress(accessToken, file, taskId, {
           folderId,
+          versionTarget,
           signal: controller.signal,
           onProgress: (percent) => {
             setTasks((prev) =>
@@ -99,6 +116,9 @@ export function UploadProvider({ children }: { children: ReactNode }) {
         pushToast("success", `Uploaded ${file.name}`);
       } catch (err) {
         if (err instanceof DOMException && err.name === "AbortError") {
+          void cancelUpload(accessToken, taskId).catch(() => {
+            // The server expires uncommitted sessions even if cancellation cannot be delivered.
+          });
           setTasks((prev) =>
             prev.map((t) =>
               t.id === taskId ? { ...t, status: "cancelled", error: "Cancelled" } : t,
@@ -123,45 +143,65 @@ export function UploadProvider({ children }: { children: ReactNode }) {
   const enqueueUploads = useCallback(
     (files: File[], folderId: string | null = null) => {
       const newTasks: UploadTask[] = files.map((file) => ({
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        id: crypto.randomUUID(),
         file,
         folderId,
         progress: 0,
-        status: "uploading",
+        status: "queued",
       }));
-      setTasks((prev) => [...newTasks, ...prev]);
-      for (const t of newTasks) {
-        void runUpload(t.id, t.file, t.folderId);
-      }
+      setTasks((prev) => [...prev, ...newTasks]);
     },
-    [runUpload],
+    [],
   );
+
+  const enqueueVersion = useCallback((file: File, versionTarget: VersionTarget) => {
+    const task: UploadTask = {
+      id: crypto.randomUUID(), file, versionTarget, folderId: null,
+      progress: 0, status: "queued",
+    };
+    setTasks((previous) => [...previous, task]);
+  }, []);
+
+  useEffect(() => {
+    const slots = 3 - controllersRef.current.size;
+    if (slots <= 0) return;
+    const next = tasks.filter((task) => task.status === "queued").slice(0, slots);
+    if (next.length === 0) return;
+    setTasks((previous) => previous.map((task) =>
+      next.includes(task) ? { ...task, status: "uploading" } : task,
+    ));
+    for (const task of next) void runUpload(task);
+  }, [tasks, runUpload]);
 
   const retryTask = useCallback(
     (taskId: string) => {
       const existing = tasks.find((t) => t.id === taskId);
-      if (!existing) return;
+      if (!existing || controllersRef.current.has(taskId)) return;
+      const retry = existing.status === "cancelled" ? { ...existing, id: crypto.randomUUID() } : existing;
       setTasks((prev) =>
         prev.map((t) =>
           t.id === taskId
-            ? { ...t, progress: 0, status: "uploading", error: undefined }
+            ? { ...retry, progress: 0, status: "queued", error: undefined }
             : t,
         ),
       );
-      void runUpload(taskId, existing.file, existing.folderId);
     },
-    [tasks, runUpload],
+    [tasks],
   );
 
   const cancelTask = useCallback((taskId: string) => {
     const controller = controllersRef.current.get(taskId);
     if (controller) {
       controller.abort();
+    } else {
+      setTasks((previous) => previous.map((task) =>
+        task.id === taskId && task.status === "queued" ? { ...task, status: "cancelled" } : task,
+      ));
     }
   }, []);
 
   const clearCompleted = useCallback(() => {
-    setTasks((prev) => prev.filter((t) => t.status === "uploading"));
+    setTasks((prev) => prev.filter((t) => t.status === "uploading" || t.status === "queued"));
   }, []);
 
   const value = useMemo(
@@ -169,11 +209,12 @@ export function UploadProvider({ children }: { children: ReactNode }) {
       tasks,
       uploadRevision,
       enqueueUploads,
+      enqueueVersion,
       retryTask,
       cancelTask,
       clearCompleted,
     }),
-    [tasks, uploadRevision, enqueueUploads, retryTask, cancelTask, clearCompleted],
+    [tasks, uploadRevision, enqueueUploads, enqueueVersion, retryTask, cancelTask, clearCompleted],
   );
 
   return <UploadContext.Provider value={value}>{children}</UploadContext.Provider>;

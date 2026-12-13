@@ -6,6 +6,7 @@ export interface FileItem {
   file_size: number;
   mime_type: string | null;
   current_version: number;
+  revision: number;
   upload_state: string;
   availability_state: string;
   replication_factor: number;
@@ -26,6 +27,8 @@ export interface ReplicaInfo {
 }
 
 export interface FileDetail extends FileItem {
+  can_edit: boolean;
+  duplicate_count: number;
   owner_id: string;
   owner_username: string | null;
   owner_email: string | null;

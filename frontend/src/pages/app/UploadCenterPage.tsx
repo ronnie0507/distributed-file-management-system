@@ -169,7 +169,7 @@ export function UploadCenterPage() {
                       </p>
                     </div>
                     <div className="flex items-center gap-1.5">
-                      {task.status === "uploading" && (
+                      {(task.status === "uploading" || task.status === "queued") && (
                         <button
                           type="button"
                           onClick={() => cancelTask(task.id)}

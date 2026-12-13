@@ -21,6 +21,29 @@ export interface DfmsUser {
   role: DfmsRole;
 }
 
+export interface ManagedAccount extends DfmsUser {
+  suspended_at: string | null;
+}
+
+export function listManagedAccounts(accessToken: string, search: string, offset: number): Promise<{
+  items: ManagedAccount[];
+  total: number;
+}> {
+  const params = new URLSearchParams({ q: search, offset: String(offset) });
+  return apiRequest(`/api/admin/users?${params}`, accessToken);
+}
+
+export function updateManagedAccount(
+  accessToken: string,
+  userId: string,
+  changes: { role?: Exclude<DfmsRole, "admin">; suspended?: boolean; revoke_sessions?: boolean },
+): Promise<ManagedAccount> {
+  return apiRequest(`/api/admin/users/${userId}`, accessToken, {
+    method: "PATCH",
+    body: JSON.stringify(changes),
+  });
+}
+
 export interface FirebaseAuthResponse {
   access_token: string;
   token_type: string;
@@ -117,6 +140,12 @@ export async function registerFirebaseAccount(
   return (await response.json()) as FirebaseAuthResponse;
 }
 
+export async function refreshSession(): Promise<string> {
+  const response = await fetch("/api/auth/refresh", { method: "POST", credentials: "include" });
+  if (!response.ok) throw await parseErrorResponse(response);
+  return (await response.json()).access_token;
+}
+
 export async function fetchCurrentUser(accessToken: string): Promise<DfmsUser> {
   return apiRequest<DfmsUser>("/api/auth/me", accessToken);
 }
@@ -184,78 +213,78 @@ export async function listFileVersions(
   );
 }
 
-export function uploadFileWithProgress(
+interface UploadSessionInfo {
+  upload_id: string;
+  state: string;
+  part_size: number;
+  next_part: number;
+}
+
+export async function uploadFileWithProgress(
   accessToken: string,
   file: File,
+  uploadId: string,
   options: {
     folderId?: string | null;
+    versionTarget?: { fileId: string; expectedVersion: number };
     onProgress?: (percent: number) => void;
     signal?: AbortSignal;
-  } = {},
+  },
 ): Promise<FileItem> {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open("POST", "/api/files/upload");
-    xhr.withCredentials = true;
-    xhr.setRequestHeader("Authorization", `Bearer ${accessToken}`);
-
-    if (options.signal) {
-      if (options.signal.aborted) {
-        reject(new DOMException("Upload cancelled", "AbortError"));
-        return;
-      }
-      options.signal.addEventListener("abort", () => xhr.abort(), { once: true });
+  const { signal, versionTarget } = options;
+  const session = await apiRequest<UploadSessionInfo>("/api/uploads", accessToken, {
+    method: "POST",
+    signal,
+    body: JSON.stringify({
+      upload_id: uploadId,
+      filename: file.name,
+      size_bytes: file.size,
+      mime_type: file.type || "application/octet-stream",
+      folder_id: options.folderId,
+      target_file_id: versionTarget?.fileId,
+      expected_version: versionTarget?.expectedVersion,
+    }),
+  });
+  if (session.state === "PENDING") {
+    const { part_size: partSize } = session;
+    for (let index = session.next_part; index * partSize < file.size; index += 1) {
+      const end = Math.min(file.size, (index + 1) * partSize);
+      const body = new FormData();
+      body.append("part", file.slice(index * partSize, end), "part");
+      await apiRequest<UploadSessionInfo>(`/api/uploads/${uploadId}/parts/${index}`, accessToken, {
+        method: "PUT",
+        body,
+        signal,
+      });
+      options.onProgress?.(Math.min(99, Math.round((end / file.size) * 100)));
     }
+  }
+  return apiRequest<FileItem>(`/api/uploads/${uploadId}/complete`, accessToken, {
+    method: "POST",
+    signal,
+  });
+}
 
-    xhr.upload.onprogress = (evt) => {
-      if (evt.lengthComputable && options.onProgress) {
-        options.onProgress(Math.round((evt.loaded / evt.total) * 100));
-      }
-    };
+export function cancelUpload(accessToken: string, uploadId: string): Promise<void> {
+  return apiRequest(`/api/uploads/${uploadId}`, accessToken, { method: "DELETE" });
+}
 
-    xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) {
-        try {
-          resolve(JSON.parse(xhr.responseText) as FileItem);
-        } catch {
-          reject(new ApiError(xhr.status, "PARSE_ERROR", "Invalid upload response."));
-        }
-        return;
-      }
-      try {
-        const parsed = JSON.parse(xhr.responseText);
-        const err = parsed?.error;
-        reject(
-          new ApiError(
-            xhr.status,
-            err?.code ?? "UPLOAD_FAILED",
-            err?.message ?? `Upload failed (${xhr.status})`,
-          ),
-        );
-      } catch {
-        reject(new ApiError(xhr.status, "UPLOAD_FAILED", `Upload failed (${xhr.status})`));
-      }
-    };
-
-    xhr.onerror = () =>
-      reject(new ApiError(0, "NETWORK_ERROR", "Network error during upload."));
-    xhr.onabort = () =>
-      reject(new DOMException("Upload cancelled", "AbortError"));
-
-    const formData = new FormData();
-    formData.append("file", file);
-    if (options.folderId) {
-      formData.append("folder_id", options.folderId);
-    }
-    xhr.send(formData);
+export function restoreFileVersion(
+  accessToken: string, fileId: string, version: number, expectedVersion: number,
+): Promise<FileItem> {
+  return apiRequest(`/api/files/${fileId}/versions/${version}/restore`, accessToken, {
+    method: "POST",
+    body: JSON.stringify({ expected_version: expectedVersion }),
   });
 }
 
 export async function downloadFileBlob(
   accessToken: string,
   fileId: string,
+  version?: number,
 ): Promise<Blob> {
-  const response = await fetch(`/api/files/${fileId}/download`, {
+  const versionQuery = version === undefined ? "" : `?version_number=${version}`;
+  const response = await fetch(`/api/files/${fileId}/download${versionQuery}`, {
     method: "GET",
     credentials: "include",
     headers: { Authorization: `Bearer ${accessToken}` },
@@ -269,7 +298,7 @@ export async function downloadFileBlob(
 export async function updateFile(
   accessToken: string,
   fileId: string,
-  payload: { filename?: string; folder_id?: string | null; move_to_root?: boolean },
+  payload: { expected_revision?: number; filename?: string; folder_id?: string | null; move_to_root?: boolean },
 ): Promise<FileItem> {
   return apiRequest<FileItem>(`/api/files/${fileId}`, accessToken, {
     method: "PATCH",

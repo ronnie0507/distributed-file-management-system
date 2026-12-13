@@ -11,7 +11,7 @@ import {
 import { FirebaseError } from "firebase/app";
 import {
   createUserWithEmailAndPassword,
-  deleteUser,
+  sendEmailVerification,
   onAuthStateChanged,
   signInWithEmailAndPassword,
   signOut as firebaseSignOut,
@@ -22,6 +22,8 @@ import {
   exchangeFirebaseToken,
   logoutDfms,
   registerFirebaseAccount,
+  refreshSession,
+  fetchCurrentUser,
   type DfmsRole,
   type DfmsUser,
 } from "../lib/api";
@@ -107,6 +109,7 @@ function logAuthFailure(
 
 function mapFirebaseAuthError(error: unknown): string {
   if (error instanceof ApiError) {
+    if (error.code === "VERIFY_EMAIL") return error.message;
     if (error.code === "FIREBASE_NOT_CONFIGURED") {
       return "Firebase authentication is not configured on the server. Please contact an administrator.";
     }
@@ -223,6 +226,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => unsubscribe();
   }, [verifyWithBackend]);
 
+  useEffect(() => {
+    if (!accessToken || !user) return;
+    let active = true;
+    const timer = setTimeout(async () => {
+      try {
+        const replacement = await refreshSession();
+        const current = await fetchCurrentUser(replacement);
+        if (!active) return;
+        if (current.user_id !== user.user_id) throw new Error("Account changed");
+        setAccessToken(replacement);
+        setUser(current);
+      } catch {
+        if (active) {
+          setAccessToken(null);
+          setUser(null);
+          setStatus("unauthenticated");
+        }
+      }
+    }, 12 * 60 * 1000);
+    return () => { active = false; clearTimeout(timer); };
+  }, [accessToken, user]);
+
   const signIn = useCallback(
     async (
       email: string,
@@ -299,6 +324,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
         const freshIdToken = await credential.user.getIdToken(true);
         const session = await registerFirebaseAccount(freshIdToken, username);
+        if (!credential.user.emailVerified) {
+          void sendEmailVerification(credential.user).catch(() => {
+            console.warn("Verification email could not be sent.");
+          });
+        }
         setAccessToken(session.access_token);
         setUser(session.user);
         setStatus("authenticated");
@@ -313,18 +343,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               ? "Backend registration after Firebase account creation"
               : "Account creation",
         );
-        // Roll back newly created Firebase user if backend registration failed.
-        if (createdUser) {
-          try {
-            await deleteUser(createdUser);
-          } catch {
-            try {
-              await firebaseSignOut(firebaseAuth);
-            } catch {
-              // Ignore cleanup failure.
-            }
-          }
-        }
+        // The backend could have committed before a network failure.
+        if (createdUser) await firebaseSignOut(firebaseAuth).catch(() => undefined);
         setAccessToken(null);
         setUser(null);
         setStatus("unauthenticated");

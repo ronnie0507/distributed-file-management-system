@@ -187,6 +187,7 @@ export function MyFilesPage() {
     try {
       await updateFile(accessToken, renameTarget.file_id, {
         filename: renameValue.trim(),
+        expected_revision: renameTarget.revision,
       });
       setRenameTarget(null);
       pushToast("success", "File renamed.");
@@ -205,9 +206,10 @@ export function MyFilesPage() {
           updateFile(
             accessToken,
             id,
-            moveDestId === "__root__"
-              ? { move_to_root: true }
-              : { folder_id: moveDestId },
+            {
+              expected_revision: files.find((file) => file.file_id === id)?.revision,
+              ...(moveDestId === "__root__" ? { move_to_root: true } : { folder_id: moveDestId }),
+            },
           ),
         ),
       );
@@ -825,6 +827,7 @@ export function MyFilesPage() {
         onDownload={handleDownload}
       />
       <FileDetailsDrawer
+        onRestored={() => void refresh()}
         fileId={detailFileId}
         onClose={() => setDetailFileId(null)}
       />
