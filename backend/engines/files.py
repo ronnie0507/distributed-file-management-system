@@ -300,6 +300,16 @@ class MinioObjectStore:
             for item in self._client.list_objects(bucket, recursive=True)
         )
 
+    def bucket_exists(self, bucket: str) -> bool:
+        return self._client.bucket_exists(bucket)
+
+    def create_bucket(self, bucket: str) -> None:
+        self._client.make_bucket(bucket)
+
+    def object_keys(self, bucket: str):
+        for item in self._client.list_objects(bucket, recursive=True):
+            yield item.object_name
+
     def _ensure_bucket(self, bucket: str) -> None:
         if self._client.bucket_exists(bucket):
             return

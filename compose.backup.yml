@@ -1,0 +1,31 @@
+# Optional scheduled backups for use with compose.cluster.yml.
+services:
+  backup:
+    build:
+      context: ./backend
+    command: ["python", "-u", "recovery.py", "schedule", "--archive", "/backup", "--key-file", "/run/secrets/backup_key"]
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      storage-edge:
+        condition: service_started
+    environment:
+      DATABASE_URL: $DATABASE_URL
+      MINIO_BUCKET: ${MINIO_BUCKET:-distributed-files}
+      STORAGE_NODE_COUNT: "1"
+      STORAGE_NODE_1_NAME: minio-cluster
+      STORAGE_NODE_1_ENDPOINT: storage-edge:9000
+      STORAGE_NODE_1_ACCESS_KEY: $STORAGE_NODE_1_ACCESS_KEY
+      STORAGE_NODE_1_SECRET_KEY: $STORAGE_NODE_1_SECRET_KEY
+      BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-86400}
+    volumes:
+      - type: bind
+        source: $DFMS_BACKUP_DIR
+        target: /backup
+        bind:
+          create_host_path: false
+    secrets: [backup_key]
+secrets:
+  backup_key:
+    file: $DFMS_BACKUP_KEY_FILE
