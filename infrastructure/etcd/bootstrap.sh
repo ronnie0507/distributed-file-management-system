@@ -15,7 +15,7 @@ endpoint="http://etcd-1:2379"
 ready=0
 attempt=0
 while [ "$attempt" -lt 60 ]; do
-    if etcdctl --endpoints="$endpoint" endpoint health >/dev/null 2>&1; then
+    if etcdctl --endpoints="$endpoint" --user="root:$ETCD_ROOT_PASSWORD" endpoint health >/dev/null 2>&1; then
         ready=1
         break
     fi

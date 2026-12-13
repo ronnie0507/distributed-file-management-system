@@ -6,7 +6,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-fileadmin}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:${DFMS_PORT_5432:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./backend/database/schema.sql:/docker-entrypoint-initdb.d/001-schema.sql:ro
@@ -19,7 +19,7 @@ services:
   redis:
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "127.0.0.1:${DFMS_PORT_6379:-6379}:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -46,8 +46,10 @@ services:
 
   etcd-1:
     image: quay.io/coreos/etcd:v3.5.21
+    entrypoint: ["/usr/local/bin/etcd"]
     environment:
-      ETCD_ROOT_PASSWORD: ${ETCD_ROOT_PASSWORD:?Set ETCD_ROOT_PASSWORD in .env}
+      ETCDCTL_USER: root
+      ETCDCTL_PASSWORD: ${ETCD_ROOT_PASSWORD:?Set ETCD_ROOT_PASSWORD in .env}
     command:
       - --name=etcd-1
       - --data-dir=/etcd-data
@@ -61,9 +63,7 @@ services:
     volumes:
       - etcd_1_data:/etcd-data
     healthcheck:
-      test:
-        - CMD-SHELL
-        - ETCDCTL_API=3 etcdctl --endpoints=http://127.0.0.1:2379 --user="root:$${ETCD_ROOT_PASSWORD}" endpoint health
+      test: ["CMD", "/usr/local/bin/etcdctl", "endpoint", "health"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -72,8 +72,10 @@ services:
 
   etcd-2:
     image: quay.io/coreos/etcd:v3.5.21
+    entrypoint: ["/usr/local/bin/etcd"]
     environment:
-      ETCD_ROOT_PASSWORD: ${ETCD_ROOT_PASSWORD:?Set ETCD_ROOT_PASSWORD in .env}
+      ETCDCTL_USER: root
+      ETCDCTL_PASSWORD: ${ETCD_ROOT_PASSWORD:?Set ETCD_ROOT_PASSWORD in .env}
     command:
       - --name=etcd-2
       - --data-dir=/etcd-data
@@ -87,9 +89,7 @@ services:
     volumes:
       - etcd_2_data:/etcd-data
     healthcheck:
-      test:
-        - CMD-SHELL
-        - ETCDCTL_API=3 etcdctl --endpoints=http://127.0.0.1:2379 --user="root:$${ETCD_ROOT_PASSWORD}" endpoint health
+      test: ["CMD", "/usr/local/bin/etcdctl", "endpoint", "health"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -98,8 +98,10 @@ services:
 
   etcd-3:
     image: quay.io/coreos/etcd:v3.5.21
+    entrypoint: ["/usr/local/bin/etcd"]
     environment:
-      ETCD_ROOT_PASSWORD: ${ETCD_ROOT_PASSWORD:?Set ETCD_ROOT_PASSWORD in .env}
+      ETCDCTL_USER: root
+      ETCDCTL_PASSWORD: ${ETCD_ROOT_PASSWORD:?Set ETCD_ROOT_PASSWORD in .env}
     command:
       - --name=etcd-3
       - --data-dir=/etcd-data
@@ -113,9 +115,7 @@ services:
     volumes:
       - etcd_3_data:/etcd-data
     healthcheck:
-      test:
-        - CMD-SHELL
-        - ETCDCTL_API=3 etcdctl --endpoints=http://127.0.0.1:2379 --user="root:$${ETCD_ROOT_PASSWORD}" endpoint health
+      test: ["CMD", "/usr/local/bin/etcdctl", "endpoint", "health"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -140,7 +140,7 @@ services:
       - worker-internal
 
   minio-node-1:
-    image: minio/minio:latest
+    image: ${MINIO_IMAGE:-quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z}
     command: server /data
     environment:
       MINIO_ROOT_USER: ${STORAGE_NODE_1_ACCESS_KEY:-${MINIO_ROOT_USER:?Set storage node 1 credentials in .env}}
@@ -149,7 +149,7 @@ services:
       - minio_data:/data
 
   minio-node-2:
-    image: minio/minio:latest
+    image: ${MINIO_IMAGE:-quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z}
     command: server /data
     environment:
       MINIO_ROOT_USER: ${STORAGE_NODE_2_ACCESS_KEY:?Set STORAGE_NODE_2_ACCESS_KEY in .env}
@@ -158,7 +158,7 @@ services:
       - minio_node_2_data:/data
 
   minio-node-3:
-    image: minio/minio:latest
+    image: ${MINIO_IMAGE:-quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z}
     command: server /data
     environment:
       MINIO_ROOT_USER: ${STORAGE_NODE_3_ACCESS_KEY:?Set STORAGE_NODE_3_ACCESS_KEY in .env}
@@ -167,7 +167,7 @@ services:
       - minio_node_3_data:/data
 
   minio-node-4:
-    image: minio/minio:latest
+    image: ${MINIO_IMAGE:-quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z}
     profiles: ["spare"]
     command: server /data
     environment:
@@ -187,11 +187,15 @@ services:
         condition: service_healthy
 
   backend:
+    restart: unless-stopped
     build:
       context: ./backend
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://fileadmin:change-me@postgres:5432/file_metadata}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      TRASH_RETENTION_DAYS: ${TRASH_RETENTION_DAYS:-0}
+      APP_ENV: ${APP_ENV:-development}
+      REFRESH_COOKIE_SECURE: ${REFRESH_COOKIE_SECURE:-false}
       FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-${VITE_FIREBASE_PROJECT_ID:-}}
       DFMS_ADMIN_EMAILS: ${DFMS_ADMIN_EMAILS:-}
       FIREBASE_SERVICE_ACCOUNT_JSON: ${FIREBASE_SERVICE_ACCOUNT_JSON:-}
@@ -226,7 +230,7 @@ services:
       REPLICATION_MAX_ATTEMPTS: ${REPLICATION_MAX_ATTEMPTS:-5}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:-}
     ports:
-      - "8000:8000"
+      - "127.0.0.1:${DFMS_PORT_8000:-8000}:8000"
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -240,6 +244,7 @@ services:
         condition: service_started
 
   replication-worker:
+    restart: unless-stopped
     build:
       context: ./backend
     command: ["python", "-m", "workers.replication_worker"]
@@ -306,9 +311,20 @@ services:
       - worker-internal
 
   nginx:
-    image: nginx:1.27-alpine
+    build:
+      context: .
+      dockerfile: infrastructure/nginx/Dockerfile
+      args:
+        VITE_FIREBASE_API_KEY: ${VITE_FIREBASE_API_KEY:-}
+        VITE_FIREBASE_AUTH_DOMAIN: ${VITE_FIREBASE_AUTH_DOMAIN:-}
+        VITE_FIREBASE_PROJECT_ID: ${VITE_FIREBASE_PROJECT_ID:-}
+        VITE_FIREBASE_APP_ID: ${VITE_FIREBASE_APP_ID:-}
+        VITE_FIREBASE_STORAGE_BUCKET: ${VITE_FIREBASE_STORAGE_BUCKET:-}
+        VITE_FIREBASE_MESSAGING_SENDER_ID: ${VITE_FIREBASE_MESSAGING_SENDER_ID:-}
+        VITE_FIREBASE_MEASUREMENT_ID: ${VITE_FIREBASE_MEASUREMENT_ID:-}
+    restart: unless-stopped
     ports:
-      - "8080:80"
+      - "127.0.0.1:${DFMS_WEB_PORT:-8080}:80"
     volumes:
       - ./infrastructure/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
     depends_on:
