@@ -4,6 +4,44 @@ DFMS keeps file metadata in PostgreSQL and versioned bytes in MinIO. Users
 can resume uploads, share files, recover earlier versions and inspect activity.
 Administrators can review accounts, capacity, request pressure and replica health.
 
+## Project scope — distributed storage and file metadata management
+
+### What makes DFMS distributed?
+
+- **Storage** — In independent-node mode, one file version can have full copies
+  on multiple MinIO nodes. The replication factor is a target. Each copy has
+  its own location and verification state. In cluster mode, MinIO distributes
+  data across drives behind one endpoint and DFMS tracks that endpoint.
+- **Processing** — API requests and background copies run in separate processes.
+  RabbitMQ delivers jobs. PostgreSQL leases and fencing tokens prevent a worker
+  that lost its lease from finalizing stale work.
+- **Coordination** — Three etcd members track leased storage membership and
+  elect a recovery coordinator. Two members are needed for quorum. Loss of
+  quorum pauses leader-only maintenance.
+- **Boundary** — PostgreSQL is the central metadata authority. The local
+  setup demonstrates distributed processes and storage on one host. It does
+  not implement a sharded metadata database or automatic site failover.
+
+### How does DFMS manage file metadata?
+
+The API resolves a logical file ID to a version, then resolves that version to
+a verified storage location. This separation lets users organize, search and
+share files without copying their contents for each change.
+
+| PostgreSQL records | What they answer |
+| --- | --- |
+| `files`, `folders`, `user_stars` | Who owns the file, what is it called, where does it appear, and what are its current version, size, upload state and availability? |
+| `file_versions` | Which immutable revisions exist, when were they created and what size and SHA-256 digest should each have? |
+| `file_replicas`, `storage_nodes`, `node_health` | Which node and object key hold each copy, was it verified and how recently was the node healthy? |
+| `permissions`, `audit_logs` | Who has access, when does a grant expire and what actions were recorded? |
+| `upload_sessions`, `legacy_upload_requests`, `replication_jobs`, `outbox_events` | Which transfers can resume, which requests already succeeded and which copies still need work? |
+
+For example, renaming **Atlas.pdf** updates its display name while its file ID,
+version checksum and stored bytes stay the same. Sharing adds a permission.
+If one copy goes missing, the replica record identifies the affected version.
+A worker can check another copy against that version's checksum, write a
+replacement and update the location without changing the user's filename.
+
 ## Architecture
 
 ```mermaid
@@ -101,7 +139,7 @@ and [resilience inventory](docs/resilience-status.md) for commands and limitatio
 - [x] Durable replication jobs, bounded retries, and restart-safe leases
 - [x] Availability states and verified-replica download failover
 - [x] Health-based recovery and replacement-node repair
-- [ ] Live PostgreSQL/MinIO integration verification (Docker engine unavailable)
+- [ ] Live PostgreSQL/MinIO integration verification
 
 ## Phase 5 - Coordination and Reliable Processing
 
@@ -111,7 +149,7 @@ and [resilience inventory](docs/resilience-status.md) for commands and limitatio
 - [x] Leased etcd storage membership and recovery-coordinator election
 - [x] Reconciliation, integrity verification, replica repair, and soft-delete cleanup jobs
 - [x] Unit coverage for duplicate delivery, retry, lease takeover, broker failure, and quorum loss
-- [ ] Live PostgreSQL/RabbitMQ/etcd integration verification (Docker engine unavailable)
+- [ ] Live PostgreSQL/RabbitMQ/etcd integration verification
 
 ## Quick start
 
