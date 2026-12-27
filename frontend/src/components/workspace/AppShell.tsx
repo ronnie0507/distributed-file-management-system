@@ -275,7 +275,7 @@ export function AppShell({
               className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-indigo-700"
             >
               <UploadCloud className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Upload</span>
+              <span className="sr-only sm:not-sr-only">Upload</span>
             </Link>
             <span className="hidden items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600 md:inline-flex">
               <HardDrive className="h-3 w-3 text-teal-600" />

@@ -1,7 +1,8 @@
-import { motion } from "framer-motion";
-import { DistributedNetworkCanvas } from "./DistributedNetworkCanvas";
+import { motion, useMotionValue } from "framer-motion";
+import { ReplicaScene } from "./ReplicaScene";
 
 export function BrandShowcase() {
+  const complete = useMotionValue(1);
   return (
     <section
       aria-label="DFMS Distributed Infrastructure"
@@ -21,8 +22,7 @@ export function BrandShowcase() {
         className="dfms-noise pointer-events-none absolute inset-0 opacity-60"
       />
 
-      {/* Interactive 3D-parallax distributed storage network */}
-      <DistributedNetworkCanvas />
+
 
       {/* Top brand mark */}
       <motion.div
@@ -59,7 +59,7 @@ export function BrandShowcase() {
             </span>
             <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/20 bg-emerald-400/10 px-2 py-0.5 font-mono text-[10px] font-medium text-emerald-300">
               <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
-              QUORUM ONLINE
+              PRIVATE WORKSPACE
             </span>
           </div>
           <p className="text-xs tracking-wide text-slate-400">
@@ -69,6 +69,9 @@ export function BrandShowcase() {
       </motion.div>
 
       {/* Bottom editorial headline & telemetry strip */}
+      <div className="relative mx-auto hidden w-full max-w-[min(48vh,480px)] lg:block">
+        <ReplicaScene progress={complete} />
+      </div>
       <div className="relative z-10 mt-10 max-w-xl lg:mt-0">
         <motion.h1
           initial={{ opacity: 0, y: 14 }}
@@ -89,9 +92,7 @@ export function BrandShowcase() {
           transition={{ duration: 0.7, delay: 0.24, ease: [0.22, 1, 0.36, 1] }}
           className="mt-4 max-w-md text-sm leading-relaxed text-slate-400 sm:text-base"
         >
-          Securely orchestrating files across distributed storage
-          infrastructure. Built for intelligent access, seamless management, and
-          scalable storage.
+          Manage files, restore earlier versions and share access from one private workspace.
         </motion.p>
 
         <motion.div
@@ -102,15 +103,15 @@ export function BrandShowcase() {
         >
           <span className="flex items-center gap-2">
             <span className="h-1.5 w-1.5 rounded-full bg-violet-400" />
-            3x Replication Consensus
+            File replication
           </span>
           <span className="text-slate-700">/</span>
           <span className="flex items-center gap-2">
             <span className="h-1.5 w-1.5 rounded-full bg-sky-400" />
-            SHA-256 Integrity Verified
+            SHA-256 checks
           </span>
           <span className="text-slate-700">/</span>
-          <span>Zero-Trust Role Authority</span>
+          <span>Role-based access</span>
         </motion.div>
       </div>
     </section>

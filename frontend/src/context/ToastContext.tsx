@@ -52,10 +52,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             role="status"
             className={`pointer-events-auto flex items-start gap-2.5 rounded-xl border px-4 py-3 text-xs font-medium shadow-lg ${
               toast.kind === "success"
-                ? "border-emerald-200 bg-white text-emerald-900"
+                ? "border-emerald-200 bg-[#102d2b] text-emerald-100"
                 : toast.kind === "error"
-                  ? "border-rose-200 bg-white text-rose-900"
-                  : "border-slate-200 bg-white text-slate-800"
+                  ? "border-rose-200 bg-[#3a1e31] text-rose-100"
+                  : "border-slate-200 bg-[#10192b] text-slate-100"
             }`}
           >
             {toast.kind === "success" ? (

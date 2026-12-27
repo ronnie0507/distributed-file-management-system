@@ -140,7 +140,7 @@ export function OverviewPage() {
           </div>
 
           {/* Quick Upload Banner */}
-          <div className="flex flex-col items-start justify-between gap-4 rounded-2xl border border-indigo-200/70 bg-gradient-to-r from-indigo-50 via-white to-sky-50 p-6 sm:flex-row sm:items-center">
+          <div className="flex flex-col items-start justify-between gap-4 rounded-2xl border border-indigo-200/70 bg-gradient-to-r from-indigo-50 via-slate-50 to-[#12374b] p-6 sm:flex-row sm:items-center">
             <div>
               <h2 className="text-sm font-semibold text-slate-900">
                 Upload to Distributed Storage

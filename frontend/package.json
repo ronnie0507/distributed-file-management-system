@@ -11,6 +11,8 @@
   },
   "dependencies": {
     "@aiden0z/pptx-renderer": "1.4.0",
+    "@fontsource-variable/inter": "^6.0.0",
+    "@fontsource-variable/manrope": "^6.0.0",
     "@tailwindcss/vite": "^4.3.5",
     "firebase": "^13.4.0",
     "framer-motion": "^14.14.0",

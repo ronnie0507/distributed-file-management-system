@@ -17,7 +17,7 @@ import {
   Share2,
   Star,
   Trash2,
-  UploadCloud,
+  FilePlus2,
 } from "lucide-react";
 import { AppShell } from "../../components/workspace/AppShell";
 import { FileDetailsDrawer } from "../../components/workspace/FileDetailsDrawer";
@@ -264,11 +264,11 @@ export function MyFilesPage() {
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
           >
             <FolderPlus className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">New Folder</span>
+            <span className="sr-only sm:not-sr-only">New Folder</span>
           </button>
           <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50">
-            <UploadCloud className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Quick Add</span>
+            <FilePlus2 className="h-3.5 w-3.5" />
+            <span className="sr-only sm:not-sr-only">Quick Add</span>
             <input
               type="file"
               multiple
