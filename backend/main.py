@@ -9,11 +9,12 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi import Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
-from redis.exceptions import RedisError
+from sqlalchemy.exc import DBAPIError, DisconnectionError, InterfaceError, OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 try:
-    from .api.rate_limit import RateLimiter, RedisRateLimiter, rate_policy
+    from .api.rate_limit import AdmissionMiddleware, RateLimiter, RedisRateLimiter
     from .api.routes import activity, admin, auth, files, folders, health, nodes, uploads
     from .engines.access import access_engine
     from .observability import (
@@ -24,7 +25,7 @@ try:
         request_id_context,
     )
 except ImportError:
-    from api.rate_limit import RateLimiter, RedisRateLimiter, rate_policy
+    from api.rate_limit import AdmissionMiddleware, RateLimiter, RedisRateLimiter
     from api.routes import activity, admin, auth, files, folders, health, nodes, uploads
     from engines.access import access_engine
     from observability import (
@@ -74,13 +75,14 @@ _CORS_ORIGINS = tuple(
     ).split(",")
     if origin.strip()
 )
+app.add_middleware(AdmissionMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(_CORS_ORIGINS),
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
-    expose_headers=["X-Request-ID"],
+    allow_headers=["Authorization", "Content-Type", "X-Request-ID", "Idempotency-Key"],
+    expose_headers=["X-Request-ID", "Retry-After", "X-Upload-Repair-Part"],
 )
 
 app.include_router(health.router)
@@ -102,67 +104,12 @@ async def metrics() -> Response:
 
 
 @app.middleware("http")
-async def request_and_rate_limit_middleware(request: Request, call_next):
-    request_id, client_ip = request_context_values(request)
+async def request_context_middleware(request: Request, call_next):
+    request_id, _ = request_context_values(request)
     context_token = request_id_context.set(request_id)
     started_at = perf_counter()
-    policy = rate_policy(request.method, request.url.path)
     try:
-        if policy is not None:
-            limiter: RateLimiter | None = getattr(
-                request.app.state,
-                "rate_limiter",
-                None,
-            )
-            if limiter is None:
-                response = JSONResponse(
-                    status_code=503,
-                    content={
-                        "error": {
-                            "code": "RATE_LIMIT_UNAVAILABLE",
-                            "message": "Request protection is temporarily unavailable.",
-                            "path": request.url.path,
-                        }
-                    },
-                )
-            else:
-                try:
-                    allowed = await limiter.allow(
-                        f"dfms:rate:{policy.name}:{client_ip or 'unknown'}",
-                        limit=policy.limit,
-                        window_seconds=policy.window_seconds,
-                    )
-                except (RedisError, OSError, TimeoutError):
-                    _LOGGER.warning("rate_limit_backend_unavailable")
-                    response = JSONResponse(
-                        status_code=503,
-                        content={
-                            "error": {
-                                "code": "RATE_LIMIT_UNAVAILABLE",
-                                "message": (
-                                    "Request protection is temporarily unavailable."
-                                ),
-                                "path": request.url.path,
-                            }
-                        },
-                    )
-                else:
-                    if not allowed:
-                        response = JSONResponse(
-                            status_code=429,
-                            headers={"Retry-After": str(policy.window_seconds)},
-                            content={
-                                "error": {
-                                    "code": "RATE_LIMIT_EXCEEDED",
-                                    "message": "Too many requests.",
-                                    "path": request.url.path,
-                                }
-                            },
-                        )
-                    else:
-                        response = await call_next(request)
-        else:
-            response = await call_next(request)
+        response = await call_next(request)
 
         response.headers["X-Request-ID"] = request_id
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -246,4 +193,33 @@ async def validation_exception_handler(
                 ],
             }
         },
+    )
+
+
+@app.exception_handler(DBAPIError)
+@app.exception_handler(DisconnectionError)
+@app.exception_handler(PoolTimeoutError)
+async def database_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    if isinstance(exc, DBAPIError):
+        sqlstate = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
+        unavailable = exc.connection_invalidated or (
+            isinstance(sqlstate, str)
+            and (sqlstate.startswith("08") or sqlstate in {
+                "53300", "55P03", "57014", "57P01", "57P02", "57P03",
+            })
+        ) or (sqlstate is None and isinstance(exc, (InterfaceError, OperationalError)))
+        if not unavailable:
+            raise exc
+
+    _LOGGER.warning("metadata_database_temporarily_unavailable error_type=%s", type(exc).__name__)
+    return await http_exception_handler(
+        request,
+        StarletteHTTPException(
+            status_code=503,
+            detail={
+                "code": "SERVICE_TEMPORARILY_UNAVAILABLE",
+                "message": "The service is temporarily unavailable. Check the result before retrying a write.",
+            },
+            headers={"Retry-After": "5"},
+        ),
     )

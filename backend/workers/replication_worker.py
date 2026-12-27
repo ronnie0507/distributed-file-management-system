@@ -1,7 +1,6 @@
 import logging
 import os
 import time
-import signal
 import threading
 from threading import Thread
 from datetime import datetime, timezone
@@ -27,10 +26,10 @@ if __package__ == "backend.workers":
         ReplicationJob,
         StorageNode,
     )
-    from ..database.session import get_session_factory
+    from ..database.session import get_session_factory, read_only_recovery
     from ..engines.distribution import distribution_engine
     from ..engines.files import ChecksumMismatchError, FileEngine
-    from ..engines.outbox import outbox_engine
+    from ..engines.outbox import PERIODIC_JOB_KEY_PREFIX, outbox_engine
     from ..engines.replication import ReplicationEngine, replication_engine
     from ..engines.storage import StorageRegistry, create_storage_registry
     from ..engines.uploads import cleanup_upload
@@ -40,7 +39,7 @@ if __package__ == "backend.workers":
         RabbitMQConfig,
         RabbitMQTransport,
     )
-    from .outbox_publisher import OutboxDispatcher
+    from .outbox_publisher import OutboxDispatcher, install_shutdown_handlers
 else:
     from coordination.etcd import (
         CoordinationUnavailableError,
@@ -54,10 +53,10 @@ else:
         ReplicationJob,
         StorageNode,
     )
-    from database.session import get_session_factory
+    from database.session import get_session_factory, read_only_recovery
     from engines.distribution import distribution_engine
     from engines.files import ChecksumMismatchError, FileEngine
-    from engines.outbox import outbox_engine
+    from engines.outbox import PERIODIC_JOB_KEY_PREFIX, outbox_engine
     from engines.replication import ReplicationEngine, replication_engine
     from engines.storage import StorageRegistry, create_storage_registry
     from engines.uploads import cleanup_upload
@@ -67,7 +66,7 @@ else:
         RabbitMQConfig,
         RabbitMQTransport,
     )
-    from workers.outbox_publisher import OutboxDispatcher
+    from workers.outbox_publisher import OutboxDispatcher, install_shutdown_handlers
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -76,6 +75,7 @@ _HEARTBEAT_INTERVAL_SECONDS = float(os.getenv("STORAGE_HEALTH_INTERVAL_SECONDS",
 _COORDINATION_INTERVAL_SECONDS = float(os.getenv("COORDINATION_POLL_SECONDS", "5"))
 _MAINTENANCE_INTERVAL_SECONDS = float(os.getenv("RECONCILIATION_INTERVAL_SECONDS", "30"))
 _RETRYABLE_HEALTH_ERRORS = (HTTPError, S3Error, OSError)
+_SHUTDOWN_HELPER_GRACE_SECONDS = 10
 
 
 class ReplicationWorker:
@@ -88,6 +88,7 @@ class ReplicationWorker:
         health_interval_seconds: float = _HEARTBEAT_INTERVAL_SECONDS,
         broker: RabbitMQTransport | None = None,
         coordinator: EtcdCoordinator | None = None,
+        stop_event: threading.Event | None = None,
     ) -> None:
         if health_interval_seconds <= 0:
             raise ValueError("health_interval_seconds must be positive")
@@ -98,7 +99,7 @@ class ReplicationWorker:
         self._last_health_check = 0.0
         self._broker = broker
         self._coordinator = coordinator
-        self._stop_event = threading.Event()
+        self._stop_event = stop_event if stop_event is not None else threading.Event()
 
     def run_once(self) -> bool:
         with self._session_factory() as db:
@@ -121,40 +122,53 @@ class ReplicationWorker:
                 storage=self._storage,
             )
 
-    def run_forever(self) -> None:
-        def request_shutdown(_signum: int, _frame: object) -> None:
-            self._stop_event.set()
+    def request_stop(self) -> None:
+        self._stop_event.set()
 
-        signal.signal(signal.SIGTERM, request_shutdown)
-        signal.signal(signal.SIGINT, request_shutdown)
+    def run_forever(self) -> None:
+        if self._stop_event.is_set():
+            return
         broker = self._broker or RabbitMQTransport(RabbitMQConfig.from_env())
         coordinator = self._coordinator or create_etcd_coordinator()
-        dispatcher = OutboxDispatcher(
-            self._session_factory,
-            broker,
-        )
-        Thread(
-            target=dispatcher.run_forever,
-            name="outbox-publisher",
-            daemon=True,
-        ).start()
-        Thread(
-            target=self._run_coordination_forever,
-            args=(coordinator,),
-            name="etcd-coordination",
-            daemon=True,
-        ).start()
-        while not self._stop_event.is_set():
-            try:
-                broker.consume_forever(self._handle_job_message)
-            except (
-                AMQPError,
-                OSError,
-                TimeoutError,
-            ):
-                _LOGGER.exception("RabbitMQ connection failed; reconnecting")
-                time.sleep(_POLL_INTERVAL_SECONDS)
-        coordinator.close()
+        dispatcher = OutboxDispatcher(self._session_factory, broker)
+        helpers = [
+            Thread(
+                target=dispatcher.run_forever,
+                args=(self._stop_event,),
+                name="outbox-publisher",
+                daemon=True,
+            ),
+            Thread(
+                target=self._run_coordination_forever,
+                args=(coordinator,),
+                name="etcd-coordination",
+                daemon=True,
+            ),
+            Thread(
+                target=self._recover_stale_periodic_jobs,
+                name="periodic-job-recovery",
+                daemon=True,
+            ),
+        ]
+        started_helpers = []
+        try:
+            for helper in helpers:
+                helper.start()
+                started_helpers.append(helper)
+            while not self._stop_event.is_set():
+                try:
+                    broker.consume_forever(self._handle_job_message, stop_event=self._stop_event)
+                except (AMQPError, OSError, TimeoutError):
+                    if not self._stop_event.is_set():
+                        _LOGGER.exception("RabbitMQ connection failed; reconnecting")
+                self._stop_event.wait(_POLL_INTERVAL_SECONDS)
+        finally:
+            self.request_stop()
+            deadline = time.monotonic() + _SHUTDOWN_HELPER_GRACE_SECONDS
+            for helper in started_helpers:
+                helper.join(timeout=max(0, deadline - time.monotonic()))
+                if helper.is_alive():
+                    _LOGGER.warning("Worker helper exceeded shutdown grace: %s", helper.name)
 
     def _handle_job_message(self, message: JobMessage) -> None:
         try:
@@ -168,13 +182,17 @@ class ReplicationWorker:
             job = db.get(ReplicationJob, job_id)
             if job is None:
                 raise PermanentJobError(f"Background job {job_id} does not exist")
+            if job.idempotency_key.startswith(PERIODIC_JOB_KEY_PREFIX) and (
+                message.event_key != f"job:{job_id}:dispatch:{job.dispatch_generation}"
+            ):
+                return
             if job.status == "COMPLETED":
                 return
             if job.status == "DEAD":
                 raise PermanentJobError(
                     f"Background job {job_id} reached its retry limit"
                 )
-            token = self._engine.claim_job(db, job_id=job_id)
+            token = self._engine.claim_job(db, job_id=job_id, dispatch_event_key=message.event_key)
             db.commit()
         if token is None:
             with self._session_factory() as db:
@@ -198,44 +216,60 @@ class ReplicationWorker:
                     f"Background job {job_id} reached its retry limit"
                 )
 
-    def _run_coordination_forever(self, coordinator: EtcdCoordinator) -> None:
-        last_maintenance = 0.0
-        while True:
+    def _recover_stale_periodic_jobs(self) -> None:
+        while not self._stop_event.wait(_MAINTENANCE_INTERVAL_SECONDS):
             try:
-                leader = coordinator.try_acquire_recovery_leadership()
-                if leader:
-                    if (
-                        time.monotonic() - self._last_health_check
-                        >= self._health_interval_seconds
+                with self._session_factory() as db:
+                    claim = self._engine.claim_stale_periodic_job(db)
+                    db.commit()
+                if claim is not None:
+                    job_id, token = claim
+                    with self._session_factory() as db:
+                        self._engine.process(db, job_id=job_id, storage=self._storage, lock_token=token)
+            except Exception:
+                _LOGGER.exception("Could not recover stale periodic work")
+
+    def _run_coordination_forever(self, coordinator: EtcdCoordinator) -> None:
+        try:
+            last_maintenance = 0.0
+            while not self._stop_event.is_set():
+                try:
+                    leader = coordinator.try_acquire_recovery_leadership()
+                    if self._stop_event.is_set():
+                        break
+                    if leader and (
+                        time.monotonic() - self._last_health_check >= self._health_interval_seconds
                     ):
                         with self._session_factory() as db:
                             self._refresh_nodes(db)
                             self._backfill_legacy_replicas(db)
                         self._last_health_check = time.monotonic()
                     self._register_storage_membership(coordinator)
-                    if (
-                        time.monotonic() - last_maintenance
-                        >= _MAINTENANCE_INTERVAL_SECONDS
+                    if leader and not self._stop_event.is_set() and (
+                        time.monotonic() - last_maintenance >= _MAINTENANCE_INTERVAL_SECONDS
                     ):
                         with self._session_factory() as db:
                             self._engine.schedule_maintenance(db)
                             outbox_engine.reconcile_jobs(db)
                             db.commit()
                             for _ in range(4):
-                                if not cleanup_upload(db, self._storage):
+                                if self._stop_event.is_set() or not cleanup_upload(db, self._storage):
                                     break
                         last_maintenance = time.monotonic()
-                else:
-                    self._register_storage_membership(coordinator)
-            except CoordinationUnavailableError:
-                _LOGGER.warning(
-                    "etcd coordination is unavailable; leader-only maintenance "
-                    "is paused while PostgreSQL-backed jobs continue",
-                    exc_info=True,
-                )
+                except CoordinationUnavailableError:
+                    _LOGGER.warning(
+                        "etcd coordination is unavailable; leader-only maintenance "
+                        "is paused while PostgreSQL-backed jobs continue",
+                        exc_info=True,
+                    )
+                except Exception:
+                    _LOGGER.exception("Worker coordination cycle failed")
+                self._stop_event.wait(_COORDINATION_INTERVAL_SECONDS)
+        finally:
+            try:
+                coordinator.close()
             except Exception:
-                _LOGGER.exception("Worker coordination cycle failed")
-            time.sleep(_COORDINATION_INTERVAL_SECONDS)
+                _LOGGER.exception("Worker coordination shutdown failed; leases will expire")
 
     def _register_storage_membership(
         self,
@@ -243,6 +277,8 @@ class ReplicationWorker:
     ) -> None:
         with self._session_factory() as db:
             for configured in self._storage.configured_nodes:
+                if self._stop_event.is_set():
+                    return
                 node = db.scalar(
                     select(StorageNode).where(
                         StorageNode.node_name == configured.node_name
@@ -260,6 +296,8 @@ class ReplicationWorker:
 
     def _refresh_nodes(self, db: Session) -> None:
         for configured in self._storage.configured_nodes:
+            if self._stop_event.is_set():
+                return
             node = db.scalar(
                 select(StorageNode).where(
                     StorageNode.node_name == configured.node_name
@@ -326,6 +364,8 @@ class ReplicationWorker:
             select(FileMetadata).where(FileMetadata.deleted_at.is_(None))
         )
         for file in files:
+            if self._stop_event.is_set():
+                break
             self._engine.refresh_availability(db, file=file)
         db.commit()
 
@@ -339,6 +379,8 @@ class ReplicationWorker:
             )
         )
         for file in files:
+            if self._stop_event.is_set():
+                return
             version = db.scalar(
                 select(FileVersion).where(
                     FileVersion.file_id == file.file_id,
@@ -361,6 +403,8 @@ class ReplicationWorker:
                 checksum=version.checksum,
             )
             for configured in self._storage.configured_nodes:
+                if self._stop_event.is_set():
+                    return
                 node = db.scalar(
                     select(StorageNode).where(
                         StorageNode.node_name == configured.node_name,
@@ -426,9 +470,15 @@ def main() -> None:
         level=os.getenv("LOG_LEVEL", "INFO"),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
+    stop = install_shutdown_handlers()
+    if read_only_recovery():
+        _LOGGER.info("Replication worker paused during read-only recovery")
+        stop.wait()
+        return
     worker = ReplicationWorker(
         get_session_factory(),
         create_storage_registry(),
+        stop_event=stop,
     )
     worker.run_forever()
 

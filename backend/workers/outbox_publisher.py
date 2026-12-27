@@ -1,6 +1,7 @@
 import logging
 import os
-import time
+import signal
+from threading import Event
 from typing import Protocol
 from uuid import UUID
 
@@ -8,11 +9,11 @@ from pika.exceptions import AMQPError
 from sqlalchemy.orm import Session, sessionmaker
 
 if __package__ == "backend.workers":
-    from ..database.session import get_session_factory
+    from ..database.session import get_session_factory, read_only_recovery
     from ..engines.outbox import OutboxClaim, OutboxEngine, outbox_engine
     from ..messaging.rabbitmq import RabbitMQConfig, RabbitMQTransport
 else:
-    from database.session import get_session_factory
+    from database.session import get_session_factory, read_only_recovery
     from engines.outbox import OutboxClaim, OutboxEngine, outbox_engine
     from messaging.rabbitmq import RabbitMQConfig, RabbitMQTransport
 
@@ -77,13 +78,14 @@ class OutboxDispatcher:
             )
         return True
 
-    def run_forever(self) -> None:
-        while True:
+    def run_forever(self, stop_event: Event | None = None) -> None:
+        stop = stop_event if stop_event is not None else Event()
+        while not stop.is_set():
             try:
                 self.run_once()
             except Exception:
                 _LOGGER.exception("Outbox dispatcher failed unexpectedly")
-            time.sleep(self._poll_interval_seconds)
+            stop.wait(self._poll_interval_seconds)
 
     def _release_for_retry(self, claim: OutboxClaim, error: Exception) -> None:
         with self._session_factory() as db:
@@ -106,16 +108,32 @@ class OutboxDispatcher:
             )
 
 
+def install_shutdown_handlers() -> Event:
+    stop = Event()
+
+    def request_shutdown(_signum: int, _frame: object) -> None:
+        stop.set()
+
+    signal.signal(signal.SIGTERM, request_shutdown)
+    signal.signal(signal.SIGINT, request_shutdown)
+    return stop
+
+
 def main() -> None:
     logging.basicConfig(
         level=os.getenv("LOG_LEVEL", "INFO"),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
+    stop = install_shutdown_handlers()
+    if read_only_recovery():
+        _LOGGER.info("Outbox publisher paused during read-only recovery")
+        stop.wait()
+        return
     dispatcher = OutboxDispatcher(
         get_session_factory(),
         RabbitMQTransport(RabbitMQConfig.from_env()),
     )
-    dispatcher.run_forever()
+    dispatcher.run_forever(stop)
 
 
 if __name__ == "__main__":

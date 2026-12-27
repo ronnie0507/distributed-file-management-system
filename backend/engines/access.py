@@ -318,6 +318,7 @@ class AccessEngine:
             select(FileMetadata.owner_id).where(
                 FileMetadata.file_id == file_id,
                 FileMetadata.deleted_at.is_(None),
+                FileMetadata.purged_at.is_(None),
             )
         )
         if file_owner_id is None:

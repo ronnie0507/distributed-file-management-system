@@ -11,7 +11,6 @@ import {
 import { FirebaseError } from "firebase/app";
 import {
   createUserWithEmailAndPassword,
-  sendEmailVerification,
   onAuthStateChanged,
   signInWithEmailAndPassword,
   signOut as firebaseSignOut,
@@ -107,14 +106,35 @@ function logAuthFailure(
   });
 }
 
+async function submitIdentity<T>(
+  user: FirebaseUser,
+  exchange: (token: string) => Promise<T>,
+): Promise<T> {
+  const token = await user.getIdToken();
+  try {
+    return await exchange(token);
+  } catch (error) {
+    // Retry only a definitive rejection before any profile or session was committed.
+    if (!(error instanceof ApiError && error.status === 401 && error.code === "INVALID_FIREBASE_TOKEN")) {
+      throw error;
+    }
+    const refreshed = await user.getIdToken(true);
+    await new Promise(resolve => window.setTimeout(resolve, 1500));
+    return exchange(refreshed);
+  }
+}
+
 function mapFirebaseAuthError(error: unknown): string {
   if (error instanceof ApiError) {
+    if (error.code === "INVALID_FIREBASE_TOKEN") {
+      return "DFMS could not verify your sign-in. Retry with the same email and password.";
+    }
     if (error.code === "VERIFY_EMAIL") return error.message;
     if (error.code === "FIREBASE_NOT_CONFIGURED") {
       return "Firebase authentication is not configured on the server. Please contact an administrator.";
     }
     if (error.status === 403 || error.code === "ACCOUNT_NOT_AUTHORIZED") {
-      return "Your account is not authorized to access DFMS. Contact an administrator.";
+      return "Access denied. If signup was interrupted, use Create Account again with the same email and password. Otherwise contact an administrator.";
     }
     if (error.status === 429) {
       return "Too many sign-in attempts. Please wait a moment and try again.";
@@ -182,8 +202,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   accessTokenRef.current = accessToken;
 
   const verifyWithBackend = useCallback(async (fbUser: FirebaseUser) => {
-    const idToken = await fbUser.getIdToken();
-    const session = await exchangeFirebaseToken(idToken);
+    const session = await submitIdentity(fbUser, exchangeFirebaseToken);
     setAccessToken(session.access_token);
     setUser(session.user);
     setStatus("authenticated");
@@ -267,8 +286,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           password,
         );
 
-        const freshIdToken = await credential.user.getIdToken(true);
-        const session = await exchangeFirebaseToken(freshIdToken);
+        const session = await submitIdentity(credential.user, exchangeFirebaseToken);
         setAccessToken(session.access_token);
         setUser(session.user);
         setStatus("authenticated");
@@ -315,20 +333,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       let createdUser: FirebaseUser | null = null;
       try {
         await applyAuthPersistence(rememberMe);
-        const credential = await createUserWithEmailAndPassword(
-          firebaseAuth,
-          email.trim(),
-          password,
-        );
-        createdUser = credential.user;
-
-        const freshIdToken = await credential.user.getIdToken(true);
-        const session = await registerFirebaseAccount(freshIdToken, username);
-        if (!credential.user.emailVerified) {
-          void sendEmailVerification(credential.user).catch(() => {
-            console.warn("Verification email could not be sent.");
-          });
+        try {
+          createdUser = (await createUserWithEmailAndPassword(firebaseAuth, email.trim(), password)).user;
+        } catch (error) {
+          if (!(error instanceof FirebaseError && error.code === "auth/email-already-in-use")) {
+            throw error;
+          }
+          // An earlier attempt may have created only the Firebase identity.
+          // Require its password. The registration API still rejects existing profiles.
+          createdUser = (await signInWithEmailAndPassword(firebaseAuth, email.trim(), password)).user;
         }
+        const session = await submitIdentity(createdUser, token => registerFirebaseAccount(token, username));
         setAccessToken(session.access_token);
         setUser(session.user);
         setStatus("authenticated");

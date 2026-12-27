@@ -1,4 +1,4 @@
-# Use a dedicated Compose project and fresh cluster volumes. See docs/operations.md.
+# Use a dedicated Compose project and fresh cluster volumes. See docs/disaster-recovery.md.
 x-drive: &drive
   command: ["server", "http://minio-node-{1...4}/data"]
   restart: unless-stopped

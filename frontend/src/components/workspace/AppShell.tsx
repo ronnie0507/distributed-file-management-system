@@ -104,7 +104,7 @@ export function AppShell({
   };
 
   const renderNav = (isMobile = false) => (
-    <div className="flex h-full flex-col justify-between bg-white text-slate-700">
+    <div className="dfms-sidebar flex h-full flex-col justify-between bg-white text-slate-700">
       <div>
         {/* Brand */}
         <div className="flex h-16 items-center justify-between border-b border-slate-200/80 px-4">
@@ -225,7 +225,7 @@ export function AppShell({
   );
 
   return (
-    <div className="flex min-h-screen bg-slate-50 text-slate-900">
+    <div className="dfms-workspace flex min-h-screen bg-slate-50 text-slate-900">
       {/* Desktop Sidebar */}
       <aside
         className={`hidden shrink-0 border-r border-slate-200/80 bg-white transition-all duration-200 lg:block ${

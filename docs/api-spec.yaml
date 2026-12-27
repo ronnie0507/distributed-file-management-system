@@ -55,6 +55,11 @@ paths:
       summary: Upload a file
       security:
         - bearerAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          description: Reuse this actor-scoped key when retrying an identical upload. A successful replay returns the original file.
+          schema: {type: string, minLength: 1, maxLength: 128, pattern: '^[!-~]+$'}
       requestBody:
         required: true
         content:
@@ -70,8 +75,10 @@ paths:
         "201": {description: Primary replica verified and replication job persisted}
         "400": {description: Invalid request}
         "401": {description: Missing or invalid token}
+        "409": {description: Idempotency key already bound to a different upload}
+        "410": {description: The original file for this idempotency key is gone}
         "413": {description: File too large}
-        "503": {description: Metadata, storage, or placement unavailable}
+        "503": {description: Metadata, storage, or placement unavailable. Check for the result before retrying an unkeyed upload.}
   /api/files:
     get:
       summary: List files owned by the authenticated account (admins may list all files)

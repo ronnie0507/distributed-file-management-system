@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta, timezone
+import hashlib
 from math import ceil
 import logging
+from typing import BinaryIO
 
 from minio.error import S3Error
 from urllib3.exceptions import HTTPError
@@ -33,6 +35,42 @@ def upload_node(db: Session, storage: StorageRegistry, upload: UploadSession) ->
     if node is None:
         raise ValueError("Upload storage node no longer exists")
     return storage.for_node(node)
+
+
+def verify_staged_part(
+    config: ConfiguredStorageNode,
+    upload: UploadSession,
+    index: int,
+    expected_checksum: str,
+    *,
+    destination: BinaryIO | None = None,
+) -> bool:
+    try:
+        reader = config.object_store.get_object(
+            bucket=config.bucket, object_key=part_key(upload, index),
+        )
+    except S3Error as exc:
+        if exc.code == "NoSuchKey":
+            return False
+        raise
+    expected_size = min(PART_SIZE, upload.size_bytes - index * PART_SIZE)
+    digest = hashlib.sha256()
+    remaining = expected_size
+    try:
+        while remaining:
+            chunk = reader.read(min(remaining, 1024 * 1024))
+            if not chunk or len(chunk) > remaining:
+                return False
+            remaining -= len(chunk)
+            digest.update(chunk)
+            if destination is not None:
+                destination.write(chunk)
+        return not reader.read(1) and digest.hexdigest() == expected_checksum
+    finally:
+        try:
+            reader.close()
+        finally:
+            reader.release_conn()
 
 
 def cleanup_upload(db: Session, storage: StorageRegistry) -> bool:

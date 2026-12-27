@@ -161,3 +161,139 @@ input:-webkit-autofill:focus {
     scroll-behavior: auto !important;
   }
 }
+
+/* Spatial surfaces share a lit top edge and a soft contact shadow. */
+.dfms-auth-space {
+  isolation: isolate;
+  overflow: hidden;
+  background:
+    radial-gradient(ellipse at 95% 74%, #17699c55, transparent 50%),
+    radial-gradient(ellipse at 8% 16%, #6844cd66, transparent 55%),
+    #070a16;
+}
+.dfms-auth-space::before,
+.dfms-auth-space::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  width: 135%;
+  aspect-ratio: 1;
+  border-radius: 40%;
+  border: 1px solid #b6dfff36;
+  box-shadow: inset 0 1px 18px #8bbfff14, 0 0 45px #568bff1a;
+  transform: rotate(34deg);
+  pointer-events: none;
+}
+.dfms-auth-space::before { bottom: 67%; right: 12%; }
+.dfms-auth-space::after { top: 71%; left: 14%; }
+.dfms-auth-space .dfms-glass {
+  background: linear-gradient(145deg, #22233daf, #0d1123db 48%, #0e1c32ab);
+  border: 1px solid #c7d5ff38;
+  border-top-color: #e1eaff66;
+  box-shadow: inset 0 1px 0 #fff2, inset 0 -1px 0 #88dfff18,
+    0 32px 68px -16px #020410b3, 0 6px 14px #03041b40;
+}
+.dfms-tabs, nav[aria-label="Primary navigation"] {
+  position: relative;
+  padding: 5px;
+  border: 1px solid #c4cff536;
+  background: linear-gradient(115deg, #b1a0ff0f, #81daff09), #03081c80;
+  border-radius: 16px;
+  box-shadow: inset 0 2px 5px #02041566, 0 1px 0 #d9edff1f;
+  backdrop-filter: blur(16px);
+}
+.dfms-tabs::before {
+  content: "";
+  position: absolute;
+  inset: 5px auto 5px 5px;
+  width: calc(50% - 5px);
+  border-radius: 11px;
+  border: 1px solid #b4caff66;
+  border-top-color: #eef2ffaa;
+  background: linear-gradient(120deg, #d4d1ff44, #9882ff38 45%, #70ccff29);
+  box-shadow: inset 0 1px 3px #fff2, 0 3px 9px #02041977, 0 0 15px #9689ff16;
+  transition: transform 280ms cubic-bezier(.2,.78,.24,1);
+}
+.dfms-tabs[data-mode="signup"]::before { transform: translateX(100%); }
+.dfms-tabs button, nav[aria-label="Primary navigation"] a {
+  position: relative;
+  border-radius: 11px;
+  padding: 10px 6px;
+  color: #b1bdd7;
+  font-size: 13px;
+  font-weight: 550;
+  transition: color 180ms, background 180ms, box-shadow 180ms;
+}
+.dfms-tabs button:is([aria-selected="true"], :hover) { color: white; }
+.dfms-tabs button:focus-visible, nav a:focus-visible {
+  outline: 2px solid #73bbff;
+  outline-offset: 2px;
+}
+nav[aria-label="Primary navigation"] { gap: 2px; border-radius: 99px; }
+nav[aria-label="Primary navigation"] a { padding: 7px 14px; border-radius: 99px; font-size: 12px; }
+nav[aria-label="Primary navigation"] a:hover {
+  color: white;
+  background: #c3ceff19;
+  box-shadow: inset 0 0 0 1px #cedcff3b, inset 0 1px 0 #ffffff35;
+}
+.dfms-workspace {
+  color-scheme: light;
+  background:
+    radial-gradient(ellipse at 18% 0, #dddafa 0, transparent 52%),
+    radial-gradient(ellipse at 98% 35%, #d5edff, transparent 54%),
+    #eff2fa;
+  background-attachment: fixed;
+}
+.dfms-workspace > aside { background: transparent; border: 0; }
+.dfms-sidebar, .dfms-workspace header,
+.dfms-workspace main .rounded-2xl.bg-white {
+  background: linear-gradient(140deg, #fffffff2, #ffffffb8);
+  border: 1px solid #ffffffed;
+  box-shadow: inset 0 1px 0 white, 0 1px 3px #21325912, 0 12px 30px -15px #2e396833;
+}
+.dfms-sidebar, .dfms-workspace header {
+  backdrop-filter: blur(22px) saturate(125%);
+  background: #ffffffad;
+}
+.dfms-workspace header { border-radius: 0 0 20px 20px; margin-inline: 16px; }
+.dfms-sidebar nav a {
+  border-radius: 12px;
+  transition: box-shadow 180ms, background 180ms, transform 180ms;
+}
+.dfms-sidebar nav a[aria-current="page"] {
+  background: linear-gradient(110deg, #dfddff, #e2f2ff);
+  color: #4131af;
+  box-shadow: inset 0 0 0 1px #9499e85c, inset 0 2px 0 white,
+    0 4px 10px -4px #4551b442;
+}
+.dfms-sidebar nav a:hover {
+  box-shadow: inset 0 0 0 1px #a8b2e45c, 0 4px 12px -5px #4551b44a;
+  transform: translateY(-1px);
+}
+@media (min-width: 1024px) {
+  .dfms-workspace > aside > div { padding: 14px 0 14px 14px; }
+  .dfms-sidebar { border-radius: 22px; height: auto; min-height: 100%; }
+}
+@media (max-width: 1023px) {
+  .dfms-workspace header { margin-inline: 6px; }
+  .dfms-sidebar { background: #f8f9ffed; }
+  section[aria-label="DFMS Distributed Infrastructure"] { min-height: 195px; }
+  section[aria-label="DFMS Distributed Infrastructure"] h1 { font-size: 26px; }
+  section[aria-label="DFMS Distributed Infrastructure"] h1 br { display: none; }
+  section[aria-label="DFMS Distributed Infrastructure"] h1 span { margin-left: .25em; }
+  section[aria-label="DFMS Distributed Infrastructure"] h1 ~ * { display: none; }
+}
+@media (max-width: 900px) {
+  nav[aria-label="Primary navigation"] a { padding-inline: 8px; }
+}
+
+/* Keep the animated nodes behind the illustration, clear of the text. */
+section[aria-label="DFMS Distributed Infrastructure"] canvas {
+  mask-image: linear-gradient(transparent, #000 24%, #000 54%, transparent 74%);
+}
+@media (max-width: 1023px) {
+  section[aria-label="DFMS Distributed Infrastructure"] canvas {
+    opacity: .28;
+    mask-image: linear-gradient(100deg, transparent 12%, #000 100%);
+  }
+}

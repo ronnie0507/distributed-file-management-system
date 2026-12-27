@@ -1,3 +1,12 @@
+x-database-runtime: &database-runtime
+  DFMS_RECOVERY_MODE: ${DFMS_RECOVERY_MODE:-normal}
+  DB_CONNECT_TIMEOUT_SECONDS: ${DB_CONNECT_TIMEOUT_SECONDS:-5}
+  DB_POOL_SIZE: ${DB_POOL_SIZE:-10}
+  DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-10}
+  DB_POOL_TIMEOUT_SECONDS: ${DB_POOL_TIMEOUT_SECONDS:-5}
+  DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS:-30000}
+  DB_LOCK_TIMEOUT_MS: ${DB_LOCK_TIMEOUT_MS:-5000}
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -188,16 +197,24 @@ services:
 
   backend:
     restart: unless-stopped
+    stop_grace_period: 30s
     build:
       context: ./backend
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://fileadmin:change-me@postgres:5432/file_metadata}
+      <<: *database-runtime
+      DATABASE_URL: ${DFMS_API_DATABASE_URL:-${DATABASE_URL:-postgresql+psycopg://fileadmin:change-me@postgres:5432/file_metadata}}
+      UPLOAD_USER_BYTE_CAPACITY: ${UPLOAD_USER_BYTE_CAPACITY:-0}
+      UPLOAD_USER_BYTE_REFILL_SECONDS: ${UPLOAD_USER_BYTE_REFILL_SECONDS:-60}
+      DFMS_REQUIRE_RLS: ${DFMS_REQUIRE_RLS:-false}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_CIRCUIT_COOLDOWN_SECONDS: ${REDIS_CIRCUIT_COOLDOWN_SECONDS:-5}
+      DFMS_TRUST_X_REAL_IP: ${DFMS_TRUST_X_REAL_IP:-true}
       TRASH_RETENTION_DAYS: ${TRASH_RETENTION_DAYS:-0}
       APP_ENV: ${APP_ENV:-development}
       REFRESH_COOKIE_SECURE: ${REFRESH_COOKIE_SECURE:-false}
       FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-${VITE_FIREBASE_PROJECT_ID:-}}
       DFMS_ADMIN_EMAILS: ${DFMS_ADMIN_EMAILS:-}
+      DFMS_LOCAL_ADMIN_EMAIL: ${DFMS_LOCAL_ADMIN_EMAIL:-}
       FIREBASE_SERVICE_ACCOUNT_JSON: ${FIREBASE_SERVICE_ACCOUNT_JSON:-}
       MINIO_BUCKET: ${MINIO_BUCKET:-distributed-files}
       MINIO_ENDPOINT: minio-node-1:9000
@@ -226,16 +243,23 @@ services:
       STORAGE_NODE_4_SECRET_KEY: ${STORAGE_NODE_4_SECRET_KEY:?Set STORAGE_NODE_4_SECRET_KEY in .env}
       STORAGE_NODE_4_CAPACITY_BYTES: ${STORAGE_NODE_4_CAPACITY_BYTES:-10737418240}
       STORAGE_HEARTBEAT_TTL_SECONDS: ${STORAGE_HEARTBEAT_TTL_SECONDS:-60}
+      STORAGE_CAPACITY_RESERVE_PERCENT: ${STORAGE_CAPACITY_RESERVE_PERCENT:-10}
       REPLICATION_JOB_LEASE_SECONDS: ${REPLICATION_JOB_LEASE_SECONDS:-300}
       REPLICATION_MAX_ATTEMPTS: ${REPLICATION_MAX_ATTEMPTS:-5}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:-}
     ports:
       - "127.0.0.1:${DFMS_PORT_8000:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health/ready', timeout=6).close()"]
+      interval: 15s
+      timeout: 7s
+      retries: 3
+      start_period: 15s
     depends_on:
       migrate:
         condition: service_completed_successfully
       redis:
-        condition: service_healthy
+        condition: service_started
       minio-node-1:
         condition: service_started
       minio-node-2:
@@ -245,10 +269,12 @@ services:
 
   replication-worker:
     restart: unless-stopped
+    stop_grace_period: 45s
     build:
       context: ./backend
     command: ["python", "-m", "workers.replication_worker"]
     environment:
+      <<: *database-runtime
       DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://fileadmin:change-me@postgres:5432/file_metadata}
       MINIO_BUCKET: ${MINIO_BUCKET:-distributed-files}
       STORAGE_NODE_COUNT: ${STORAGE_NODE_COUNT:-3}
@@ -276,6 +302,7 @@ services:
       STORAGE_HEALTH_INTERVAL_SECONDS: ${STORAGE_HEALTH_INTERVAL_SECONDS:-10}
       REPLICATION_POLL_SECONDS: ${REPLICATION_POLL_SECONDS:-2}
       STORAGE_HEARTBEAT_TTL_SECONDS: ${STORAGE_HEARTBEAT_TTL_SECONDS:-60}
+      STORAGE_CAPACITY_RESERVE_PERCENT: ${STORAGE_CAPACITY_RESERVE_PERCENT:-10}
       REPLICATION_JOB_LEASE_SECONDS: ${REPLICATION_JOB_LEASE_SECONDS:-300}
       REPLICATION_MAX_ATTEMPTS: ${REPLICATION_MAX_ATTEMPTS:-5}
       RABBITMQ_HOST: rabbitmq
@@ -292,6 +319,8 @@ services:
       ETCD_LEADER_TTL_SECONDS: ${ETCD_LEADER_TTL_SECONDS:-30}
       COORDINATION_POLL_SECONDS: ${COORDINATION_POLL_SECONDS:-5}
       RECONCILIATION_INTERVAL_SECONDS: ${RECONCILIATION_INTERVAL_SECONDS:-30}
+      MAINTENANCE_BATCH_SIZE: ${MAINTENANCE_BATCH_SIZE:-16}
+      MAINTENANCE_MAX_PENDING_PER_TYPE: ${MAINTENANCE_MAX_PENDING_PER_TYPE:-128}
       OUTBOX_POLL_SECONDS: ${OUTBOX_POLL_SECONDS:-1}
     depends_on:
       migrate:

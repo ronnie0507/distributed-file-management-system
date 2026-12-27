@@ -1,3 +1,4 @@
+import { PresentationPreview } from "./PresentationPreview";
 import { useEffect, useState } from "react";
 import { Download, FileWarning, Loader2, X } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
@@ -23,9 +24,11 @@ export function FilePreviewModal({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
+  const [deck, setDeck] = useState<Blob | null>(null);
   const [textContent, setTextContent] = useState<string | null>(null);
 
   useEffect(() => {
+    setDeck(null);
     if (!file || !accessToken) return;
     const supported = file.file_size <= 25 * 1024 * 1024 && isPreviewSupported(file.mime_type, file.filename);
     if (!supported) return;
@@ -42,7 +45,9 @@ export function FilePreviewModal({
       .then(async (blob) => {
         if (!active) return;
         const category = getFileCategory(file.mime_type, file.filename);
-        if (category === "text") {
+        if (category === "presentation") {
+          setDeck(blob);
+        } else if (category === "text") {
           const txt = await blob.slice(0, 512 * 1024).text();
           if (active) setTextContent(txt);
         } else {
@@ -88,9 +93,9 @@ export function FilePreviewModal({
             <h2 className="truncate text-sm font-semibold text-slate-900">
               {file.filename}
             </h2>
-            <p className="text-xs text-slate-500">
+            <p className="truncate text-xs text-slate-500">
               {formatBytes(file.file_size)} •{" "}
-              {getEffectiveMime(file.mime_type, file.filename)}
+              {category === "presentation" ? "PowerPoint presentation" : getEffectiveMime(file.mime_type, file.filename)}
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -119,7 +124,7 @@ export function FilePreviewModal({
             <div className="max-w-sm text-center">
               <FileWarning className="mx-auto h-10 w-10 text-slate-400" />
               <h3 className="mt-3 text-sm font-semibold text-slate-900">
-                Preview unavailable for this file
+                {file.file_size > 25 * 1024 * 1024 ? "Preview limit is 25 MiB" : "Preview unavailable for this format"}
               </h3>
               <p className="mt-1 text-xs text-slate-500">
                 Download the file to open it locally on your device.
@@ -144,6 +149,8 @@ export function FilePreviewModal({
             <div className="max-w-sm rounded-xl border border-rose-200 bg-rose-50 p-4 text-center text-xs text-rose-800">
               {error}
             </div>
+          ) : category === "presentation" && deck ? (
+            <PresentationPreview key={file.file_id} data={deck} />
           ) : category === "image" && objectUrl ? (
             <img
               src={objectUrl}

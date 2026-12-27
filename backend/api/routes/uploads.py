@@ -8,9 +8,9 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile
 from minio.error import S3Error
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 from urllib3.exceptions import HTTPError
 
@@ -23,7 +23,7 @@ if __package__ == "backend.api.routes":
     from ...engines.files import ChecksumMismatchError, FileEngine, MAX_RESUMABLE_UPLOAD_BYTES
     from ...engines.metadata import metadata_engine
     from ...engines.storage import StorageRegistry
-    from ...engines.uploads import PART_SIZE, destination_key, part_key, upload_node
+    from ...engines.uploads import PART_SIZE, destination_key, part_key, upload_node, verify_staged_part
 else:
     from api.dependencies import get_current_user, get_storage_registry
     from database.models import FileMetadata, FileVersion, Folder, UploadSession, User
@@ -33,7 +33,7 @@ else:
     from engines.files import ChecksumMismatchError, FileEngine, MAX_RESUMABLE_UPLOAD_BYTES
     from engines.metadata import metadata_engine
     from engines.storage import StorageRegistry
-    from engines.uploads import PART_SIZE, destination_key, part_key, upload_node
+    from engines.uploads import PART_SIZE, destination_key, part_key, upload_node, verify_staged_part
 
 from .files import FileSummary, publish_version
 
@@ -55,6 +55,20 @@ class StartUpload(BaseModel):
 
 def fail(status: int, code: str, message: str) -> HTTPException:
     return HTTPException(status, detail={"code": code, "message": message})
+
+
+def commit_upload(db: Session) -> None:
+    try:
+        db.commit()
+    except SQLAlchemyError as exc:
+        raise HTTPException(
+            503,
+            detail={
+                "code": "UPLOAD_COMMIT_UNKNOWN",
+                "message": "Upload progress could not be confirmed. Retry with the same upload ID.",
+            },
+            headers={"Retry-After": "1"},
+        ) from exc
 
 
 def state(upload: UploadSession) -> dict:
@@ -109,7 +123,15 @@ def start_upload(payload: StartUpload, db: Database, user: Actor, storage: Stora
     attributes.update(filename=filename, owner_id=user.user_id)
     existing = db.get(UploadSession, payload.upload_id)
     if existing is None:
-        if db.get(FileMetadata, payload.upload_id) is not None:
+        existing_file = db.get(FileMetadata, payload.upload_id)
+        # A private existing file is invisible under RLS. Never reuse its object prefix.
+        if existing_file is None and db.get_bind().dialect.name == "postgresql" and db.scalar(
+            text("SELECT public.dfms_file_exists(:id)"), {"id": payload.upload_id},
+        ):
+            raise fail(404, "UPLOAD_NOT_FOUND", "Upload session not found.")
+        if existing_file is not None:
+            if existing_file.owner_id != user.user_id:
+                raise fail(404, "UPLOAD_NOT_FOUND", "Upload session not found.")
             raise fail(409, "UPLOAD_CONFLICT", "Choose a new upload ID.")
         if payload.target_file_id is not None:
             if payload.folder_id is not None:
@@ -143,7 +165,7 @@ def start_upload(payload: StartUpload, db: Database, user: Actor, storage: Stora
         raise fail(404, "UPLOAD_NOT_FOUND", "Upload session not found.")
     if any(getattr(existing, key) != value for key, value in attributes.items()):
         raise fail(409, "UPLOAD_CONFLICT", "This upload ID belongs to a different request.")
-    db.commit()
+    commit_upload(db)
     return state(existing)
 
 
@@ -161,26 +183,32 @@ def put_part(
     expected_size = min(PART_SIZE, upload.size_bytes - index * PART_SIZE)
     if upload.state != "PENDING" or index < 0 or index > len(upload.part_checksums) or expected_size <= 0:
         raise fail(409, "INVALID_UPLOAD_PART", "This part is outside the current upload sequence.")
+    if upload.target_file_id is not None:
+        target_file(db, user, upload.target_file_id, upload.expected_version)
     if part.size != expected_size:
         raise fail(400, "INVALID_PART_SIZE", "The part size does not match the upload.")
-    digest = hashlib.sha256(part.file.read()).hexdigest()
-    if index < len(upload.part_checksums):
-        if upload.part_checksums[index] != digest:
-            raise fail(409, "PART_CONFLICT", "This part was already uploaded with different content.")
-        return state(upload)
-    part.file.seek(0)
+    digest = hashlib.sha256(part.file.read(expected_size + 1)).hexdigest()
+    acknowledged = index < len(upload.part_checksums)
+    if acknowledged and upload.part_checksums[index] != digest:
+        raise fail(409, "PART_CONFLICT", "This part was already uploaded with different content.")
     try:
         config = upload_node(db, storage, upload)
+        if acknowledged and verify_staged_part(config, upload, index, digest):
+            return state(upload)
+        part.file.seek(0)
         config.object_store.put_object(
             bucket=config.bucket, object_key=part_key(upload, index),
             data=cast(BinaryIO, part.file), size_bytes=expected_size,
             content_type="application/octet-stream", checksum=digest,
         )
+        if not verify_staged_part(config, upload, index, digest):
+            raise ChecksumMismatchError("The staged part failed integrity verification.")
     except (HTTPError, S3Error, OSError, ValueError) as exc:
         raise fail(503, "UPLOAD_STORAGE_UNAVAILABLE", "The part could not be stored. Retry the upload.") from exc
-    upload.part_checksums = [*upload.part_checksums, digest]
+    if not acknowledged:
+        upload.part_checksums = [*upload.part_checksums, digest]
     upload.updated_at = datetime.now(timezone.utc)
-    db.commit()
+    commit_upload(db)
     return state(upload)
 
 
@@ -206,22 +234,21 @@ def complete_upload(upload_id: UUID, request: Request, db: Database, user: Actor
         engine = FileEngine(config.object_store, bucket=config.bucket, max_file_size_bytes=upload.size_bytes)
         with tempfile.TemporaryFile(mode="w+b") as spool:
             for index, expected in enumerate(upload.part_checksums):
-                reader = engine.open_content(part_key(upload, index))
-                try:
-                    size = min(PART_SIZE, upload.size_bytes - index * PART_SIZE)
-                    content = reader.read(size + 1)
-                finally:
-                    reader.close()
-                    reader.release_conn()
-                if len(content) != size or hashlib.sha256(content).hexdigest() != expected:
-                    raise ChecksumMismatchError("The staged part failed integrity verification.")
-                spool.write(content)
+                if not verify_staged_part(config, upload, index, expected, destination=cast(BinaryIO, spool)):
+                    raise HTTPException(
+                        409,
+                        detail={
+                            "code": "UPLOAD_PART_REPAIR_REQUIRED",
+                            "message": f"Upload part {index + 1} must be sent again.",
+                        },
+                        headers={"X-Upload-Repair-Part": str(index)},
+                    )
             spool.seek(0)
             stored = engine.store_content(
                 file_id=file_id, version_number=version_number, source=spool,
                 content_type=upload.mime_type, destination_key=destination_key(upload),
             )
-    except (ChecksumMismatchError, HTTPError, S3Error, OSError, ValueError) as exc:
+    except (HTTPError, S3Error, OSError, ValueError) as exc:
         raise fail(503, "UPLOAD_NOT_VERIFIED", "The upload could not be verified. Retry or start a fresh upload.") from exc
 
     if file is None:
@@ -250,7 +277,7 @@ def complete_upload(upload_id: UUID, request: Request, db: Database, user: Actor
     publish_version(db, request, user, file, version, upload.node_id, stored, action="file_upload")
     upload.state = "COMMITTED"
     upload.updated_at = datetime.now(timezone.utc)
-    db.commit()
+    commit_upload(db)
     return FileSummary.model_validate(file)
 
 
@@ -260,5 +287,5 @@ def cancel_upload(upload_id: UUID, db: Database, user: Actor) -> Response:
     if upload.state == "PENDING":
         upload.state = "CANCELLED"
         upload.updated_at = datetime.now(timezone.utc)
-        db.commit()
+        commit_upload(db)
     return Response(status_code=204)

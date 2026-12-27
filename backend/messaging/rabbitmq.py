@@ -3,6 +3,7 @@ import logging
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
+from threading import Event
 from typing import Any
 from uuid import UUID
 
@@ -18,6 +19,7 @@ _JOB_ROUTING_KEY = "background_job"
 _DEAD_EXCHANGE = "dfms.jobs.dlx"
 _DEAD_QUEUE = "dfms.jobs.dead"
 _DEAD_ROUTING_KEY = "dead"
+_SHUTDOWN_CHECK_INTERVAL_SECONDS = 0.5
 
 
 class InvalidJobMessageError(ValueError):
@@ -150,50 +152,63 @@ class RabbitMQTransport:
     def consume_forever(
         self,
         handler: Callable[[JobMessage], None],
+        *,
+        stop_event: Event | None = None,
     ) -> None:
+        if stop_event is not None and stop_event.is_set():
+            return
         connection = self._connection_factory(self._config.connection_parameters())
-        channel = connection.channel()
-        self._declare_topology(channel)
-        channel.basic_qos(prefetch_count=self._prefetch_count)
-
-        def on_message(
-            active_channel: BlockingChannel,
-            method: Basic.Deliver,
-            properties: BasicProperties,
-            body: bytes,
-        ) -> None:
-            try:
-                message = decode_job_message(body)
-                if (
-                    properties.message_id is not None
-                    and properties.message_id != str(message.event_id)
-                ):
-                    raise InvalidJobMessageError(
-                        "Message event_id does not match its AMQP message_id"
-                    )
-                handler(message)
-            except (InvalidJobMessageError, PermanentJobError) as exc:
-                _LOGGER.error("Dead-lettering job message: %s", exc)
-                active_channel.basic_reject(
-                    delivery_tag=method.delivery_tag,
-                    requeue=False,
-                )
-            except Exception:
-                _LOGGER.exception("Background job failed before safe completion")
-                active_channel.basic_nack(
-                    delivery_tag=method.delivery_tag,
-                    requeue=True,
-                )
-            else:
-                active_channel.basic_ack(delivery_tag=method.delivery_tag)
-
-        channel.basic_consume(
-            queue=_JOB_QUEUE,
-            on_message_callback=on_message,
-            auto_ack=False,
-        )
         try:
-            channel.start_consuming()
+            channel = connection.channel()
+            self._declare_topology(channel)
+            channel.basic_qos(prefetch_count=self._prefetch_count)
+
+            def on_message(
+                active_channel: BlockingChannel,
+                method: Basic.Deliver,
+                properties: BasicProperties,
+                body: bytes,
+            ) -> None:
+                if stop_event is not None and stop_event.is_set():
+                    # Closing the channel requeues this unacknowledged delivery.
+                    return
+                try:
+                    message = decode_job_message(body)
+                    if (
+                        properties.message_id is not None
+                        and properties.message_id != str(message.event_id)
+                    ):
+                        raise InvalidJobMessageError(
+                            "Message event_id does not match its AMQP message_id"
+                        )
+                    handler(message)
+                except (InvalidJobMessageError, PermanentJobError) as exc:
+                    _LOGGER.error("Dead-lettering job message: %s", exc)
+                    active_channel.basic_reject(
+                        delivery_tag=method.delivery_tag,
+                        requeue=False,
+                    )
+                except Exception:
+                    _LOGGER.exception("Background job failed before safe completion")
+                    active_channel.basic_nack(
+                        delivery_tag=method.delivery_tag,
+                        requeue=True,
+                    )
+                else:
+                    active_channel.basic_ack(delivery_tag=method.delivery_tag)
+
+            channel.basic_consume(
+                queue=_JOB_QUEUE,
+                on_message_callback=on_message,
+                auto_ack=False,
+            )
+            if stop_event is None:
+                channel.start_consuming()
+            else:
+                # Drive Pika from its own thread and bound the wait on an idle
+                # connection. Any callback already in progress finishes first.
+                while not stop_event.is_set() and channel.is_open and channel.consumer_tags:
+                    connection.process_data_events(time_limit=_SHUTDOWN_CHECK_INTERVAL_SECONDS)
         finally:
             if connection.is_open:
                 connection.close()

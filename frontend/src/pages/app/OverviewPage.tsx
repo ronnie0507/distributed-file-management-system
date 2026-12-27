@@ -97,38 +97,46 @@ export function OverviewPage() {
         <div className="space-y-6">
           {/* Metrics */}
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs">
-              <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+            <Link
+              to="/app/files?view=files"
+              className="group rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs transition hover:-translate-y-0.5 hover:ring-1 hover:ring-indigo-300 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+            >
+              <div className="flex items-center justify-between text-xs font-medium text-slate-500 group-hover:text-indigo-700">
                 <span>Total Files</span>
                 <FileText className="h-4 w-4 text-indigo-600" />
               </div>
               <p className="mt-2 text-2xl font-bold text-slate-900">{totalFiles}</p>
-            </div>
-            <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs">
-              <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+            </Link>
+            <Link
+              to="/app/files?view=folders"
+              className="group rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs transition hover:-translate-y-0.5 hover:ring-1 hover:ring-indigo-300 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+            >
+              <div className="flex items-center justify-between text-xs font-medium text-slate-500 group-hover:text-indigo-700">
                 <span>Total Folders</span>
                 <Folder className="h-4 w-4 text-sky-600" />
               </div>
-              <p className="mt-2 text-2xl font-bold text-slate-900">
-                {totalFolders}
-              </p>
-            </div>
-            <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs">
-              <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+              <p className="mt-2 text-2xl font-bold text-slate-900">{totalFolders}</p>
+            </Link>
+            <Link
+              to="/app/analytics"
+              className="group rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs transition hover:-translate-y-0.5 hover:ring-1 hover:ring-indigo-300 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+            >
+              <div className="flex items-center justify-between text-xs font-medium text-slate-500 group-hover:text-indigo-700">
                 <span>Storage Consumed</span>
                 <HardDrive className="h-4 w-4 text-teal-600" />
               </div>
-              <p className="mt-2 text-2xl font-bold text-slate-900">
-                {formatBytes(totalBytes)}
-              </p>
-            </div>
-            <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs">
-              <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+              <p className="mt-2 text-2xl font-bold text-slate-900">{formatBytes(totalBytes)}</p>
+            </Link>
+            <Link
+              to="/app/shared"
+              className="group rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs transition hover:-translate-y-0.5 hover:ring-1 hover:ring-indigo-300 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+            >
+              <div className="flex items-center justify-between text-xs font-medium text-slate-500 group-hover:text-indigo-700">
                 <span>Shared With Me</span>
                 <Users className="h-4 w-4 text-violet-600" />
               </div>
               <p className="mt-2 text-2xl font-bold text-slate-900">{sharedCount}</p>
-            </div>
+            </Link>
           </div>
 
           {/* Quick Upload Banner */}

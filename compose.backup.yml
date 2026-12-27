@@ -1,4 +1,4 @@
-# Optional scheduled backups for use with compose.cluster.yml.
+# Use after docker-compose.yml and compose.cluster.yml. See docs/disaster-recovery.md.
 services:
   backup:
     build:
@@ -11,7 +11,7 @@ services:
       storage-edge:
         condition: service_started
     environment:
-      DATABASE_URL: $DATABASE_URL
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL for the backup or isolated drill}
       MINIO_BUCKET: ${MINIO_BUCKET:-distributed-files}
       STORAGE_NODE_COUNT: "1"
       STORAGE_NODE_1_NAME: minio-cluster
@@ -21,11 +21,11 @@ services:
       BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-86400}
     volumes:
       - type: bind
-        source: $DFMS_BACKUP_DIR
+        source: ${DFMS_BACKUP_DIR:?Set DFMS_BACKUP_DIR to an existing archive directory}
         target: /backup
         bind:
           create_host_path: false
     secrets: [backup_key]
 secrets:
   backup_key:
-    file: $DFMS_BACKUP_KEY_FILE
+    file: ${DFMS_BACKUP_KEY_FILE:?Set DFMS_BACKUP_KEY_FILE to the archive key file}

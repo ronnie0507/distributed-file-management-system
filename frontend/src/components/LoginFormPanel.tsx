@@ -104,6 +104,7 @@ export function LoginFormPanel() {
     setEmailTouched(true);
     setPasswordTouched(true);
     setFormError(null);
+    setResetSuccess(null);
 
     const trimmedEmail = email.trim();
     if (!trimmedEmail || !EMAIL_PATTERN.test(trimmedEmail) || !password) {
@@ -198,7 +199,7 @@ export function LoginFormPanel() {
   return (
     <section
       aria-label="Authentication"
-      className="relative flex flex-1 items-center justify-center bg-[#060913] px-5 py-10 sm:px-10 lg:w-[42%] lg:px-12"
+      className="dfms-auth-space relative flex flex-1 items-center justify-center px-4 py-8 sm:px-10 lg:w-[45%] lg:px-7 xl:px-12"
     >
       {/* Subtle right-side atmospheric glow */}
       <div
@@ -210,7 +211,7 @@ export function LoginFormPanel() {
         initial={{ opacity: 0, y: 16, scale: 0.985 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
         transition={{ duration: 0.65, delay: 0.14, ease: [0.22, 1, 0.36, 1] }}
-        className="dfms-glass relative w-full max-w-[420px] rounded-2xl p-7 sm:p-9"
+        className="dfms-glass relative w-full max-w-[440px] rounded-[26px] p-6 sm:p-9"
       >
         {/* Top luminous hairline accent */}
         <div
@@ -251,36 +252,30 @@ export function LoginFormPanel() {
           <div
             role="tablist"
             aria-label="Authentication mode"
-            className="mb-6 grid grid-cols-2 rounded-xl border border-white/[0.08] bg-[#070b15]/90 p-1"
+            className="dfms-tabs mb-6 grid grid-cols-2"
+            data-mode={mode}
+            onKeyDown={(event) => {
+              if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+              event.preventDefault();
+              const index = event.key === "Home" ? 0 : event.key === "End" ? 1 : Number(mode === "signin");
+              const next = event.currentTarget.querySelectorAll("button")[index];
+              next.focus();
+              next.click();
+            }}
           >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === "signin"}
-              disabled={isSubmitting || Boolean(verifiedRole)}
-              onClick={() => switchMode("signin")}
-              className={`rounded-lg py-2 text-xs font-medium transition-all ${
-                mode === "signin"
-                  ? "bg-white/[0.09] text-white shadow-sm"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              Sign In
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === "signup"}
-              disabled={isSubmitting || Boolean(verifiedRole)}
-              onClick={() => switchMode("signup")}
-              className={`rounded-lg py-2 text-xs font-medium transition-all ${
-                mode === "signup"
-                  ? "bg-white/[0.09] text-white shadow-sm"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              Create Account
-            </button>
+            {(["signin", "signup"] as const).map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                role="tab"
+                aria-selected={mode === tab}
+                tabIndex={mode === tab ? 0 : -1}
+                disabled={isSubmitting || Boolean(verifiedRole)}
+                onClick={() => switchMode(tab)}
+              >
+                {tab === "signin" ? "Sign In" : "Create Account"}
+              </button>
+            ))}
           </div>
         )}
 

@@ -4,26 +4,34 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
 if __package__ == "backend.api.routes":
     from ..dependencies import require_admin
-    from ...database.models import User
+    from ..rate_limit import (
+        AdmissionDecisionCount, TransferSlotUsage, admission_decision_counts,
+    )
+    from ...database.models import FileMetadata, FileVersion, FileReplica, OutboxEvent, ReplicationJob, UploadSession, User
     from ...database.session import get_db
     from ...engines.access import access_engine
     from ...engines.audit import record_audit_event
     from ...engines.firebase_auth import is_configured_admin_email
 else:
     from api.dependencies import require_admin
-    from database.models import User
+    from api.rate_limit import (
+        AdmissionDecisionCount, TransferSlotUsage, admission_decision_counts,
+    )
+    from database.models import FileMetadata, FileVersion, FileReplica, OutboxEvent, ReplicationJob, UploadSession, User
     from database.session import get_db
     from engines.access import access_engine
     from engines.audit import record_audit_event
     from engines.firebase_auth import is_configured_admin_email
 
 
-router = APIRouter(prefix="/api/admin", tags=["administration"])
+router = APIRouter(
+    prefix="/api/admin", tags=["administration"], dependencies=[Depends(require_admin)],
+)
 Database = Annotated[Session, Depends(get_db)]
 Admin = Annotated[User, Depends(require_admin)]
 
@@ -48,9 +56,75 @@ class AccountPage(BaseModel):
     total: int
 
 
+class AdmissionSummary(BaseModel):
+    scope: Literal["process"] = "process"
+    decisions: list[AdmissionDecisionCount]
+    transfer_slots: list[TransferSlotUsage]
+
+
+@router.get("/admission", response_model=AdmissionSummary)
+async def admission_summary(request: Request) -> AdmissionSummary:
+    read_slots = getattr(request.state, "admission_slots", None)
+    return AdmissionSummary(
+        decisions=admission_decision_counts(),
+        transfer_slots=read_slots() if read_slots is not None else [],
+    )
+
+
+class OperationsSummary(BaseModel):
+    outbox_waiting: int
+    outbox_oldest_due_lag_seconds: int | None
+    replication_jobs_retrying: int
+    replication_jobs_dead: int
+    replication_jobs_active: int
+    corrupt_replicas: int
+    pending_uploads: int
+
+
+@router.get("/operations", response_model=OperationsSummary)
+def operations_summary(db: Database) -> OperationsSummary:
+    now = datetime.now(timezone.utc)
+    due_at = case(
+        (
+            (OutboxEvent.status == "PENDING") & (OutboxEvent.available_at <= now),
+            OutboxEvent.available_at,
+        ),
+        (
+            (OutboxEvent.status == "PUBLISHING") & (OutboxEvent.locked_until <= now),
+            OutboxEvent.locked_until,
+        ),
+    )
+    waiting, oldest_due_at = db.execute(
+        select(func.count(), func.min(due_at)).where(
+            OutboxEvent.status.in_(("PENDING", "PUBLISHING"))
+        )
+    ).one()
+    oldest_due_lag = None
+    if oldest_due_at is not None:
+        if oldest_due_at.tzinfo is None:
+            oldest_due_at = oldest_due_at.replace(tzinfo=timezone.utc)
+        oldest_due_lag = int((now - oldest_due_at).total_seconds())
+
+    active_states = ("PENDING", "PROCESSING", "RETRY")
+    job_counts = dict(db.execute(
+        select(ReplicationJob.status, func.count())
+        .where(ReplicationJob.status.in_((*active_states, "DEAD")))
+        .group_by(ReplicationJob.status)
+    ).all())
+    return OperationsSummary(
+        outbox_waiting=waiting,
+        outbox_oldest_due_lag_seconds=oldest_due_lag,
+        replication_jobs_retrying=job_counts.get("RETRY", 0),
+        replication_jobs_dead=job_counts.get("DEAD", 0),
+        replication_jobs_active=sum(job_counts.get(state, 0) for state in active_states),
+        corrupt_replicas=db.scalar(select(func.count()).where(FileReplica.status == "CORRUPT")),
+        pending_uploads=db.scalar(select(func.count()).where(UploadSession.state == "PENDING")),
+    )
+
+
 @router.get("/users", response_model=AccountPage)
 def list_users(
-    db: Database, admin: Admin, q: str = Query(default="", max_length=100),
+    db: Database, q: str = Query(default="", max_length=100),
     limit: int = Query(default=25, ge=1, le=100), offset: int = Query(default=0, ge=0),
 ) -> AccountPage:
     query = select(User)
@@ -85,3 +159,42 @@ def update_user(user_id: UUID, change: AccountUpdate, request: Request, db: Data
     )
     db.commit()
     return Account.model_validate(user)
+
+
+class IntegrityIssue(BaseModel):
+    file_id: UUID
+    filename: str
+    version_number: int
+    verified: int
+    damaged: int
+    required: int
+    in_trash: bool
+
+
+@router.get("/integrity", response_model=list[IntegrityIssue])
+def integrity_report(
+    db: Database,
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+) -> list[IntegrityIssue]:
+    # Include versions with no mapping at all and retain trashed versions until purge.
+    verified = func.count(case((FileReplica.status == "VERIFIED", 1)))
+    damaged = func.count(case((FileReplica.status.in_(("MISSING", "CORRUPT")), 1)))
+    query = (
+        select(
+            FileMetadata.file_id, FileMetadata.filename, FileVersion.version_number,
+            verified.label("verified"), damaged.label("damaged"),
+            FileMetadata.replication_factor.label("required"),
+            FileMetadata.deleted_at.is_not(None).label("in_trash"),
+        )
+        .select_from(FileVersion)
+        .join(FileMetadata, FileMetadata.file_id == FileVersion.file_id)
+        .outerjoin(FileReplica, FileReplica.version_id == FileVersion.version_id)
+        .where(FileMetadata.purged_at.is_(None))
+        .group_by(FileMetadata.file_id, FileMetadata.filename, FileVersion.version_id,
+                  FileVersion.version_number, FileMetadata.replication_factor, FileMetadata.deleted_at)
+        .having(or_(verified < FileMetadata.replication_factor, damaged > 0))
+        .order_by(verified, damaged.desc(), FileVersion.version_id)
+        .offset(offset).limit(limit)
+    )
+    return [IntegrityIssue.model_validate(row) for row in db.execute(query).mappings()]

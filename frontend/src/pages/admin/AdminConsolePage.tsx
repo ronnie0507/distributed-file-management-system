@@ -19,6 +19,12 @@ import { useToast } from "../../context/ToastContext";
 import {
   checkBackendReadiness,
   downloadFileBlob,
+  getOperationsSummary,
+  getAdmissionSnapshot,
+  type AdmissionSnapshot,
+  listIntegrityIssues,
+  type IntegrityIssue,
+  type OperationsSummary,
   listActivity,
   listFiles,
   listNodeHealth,
@@ -44,6 +50,9 @@ export function AdminConsolePage() {
   const [auditLogs, setAuditLogs] = useState<ActivityItem[]>([]);
   const [apiStatus, setApiStatus] = useState<string>("checking");
   const [fileSearch, setFileSearch] = useState("");
+  const [fileRefresh, setFileRefresh] = useState(0);
+  const [admission, setAdmission] = useState<AdmissionSnapshot | null>(null);
+  const [operations, setOperations] = useState<OperationsSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [detailFileId, setDetailFileId] = useState<string | null>(null);
 
@@ -56,22 +65,19 @@ export function AdminConsolePage() {
     if (!accessToken) return;
     setLoading(true);
     try {
-      const [readyRes, nodeRes, jobRes, fileRes, actRes] = await Promise.all([
+      const [readyRes, nodeRes, jobRes, summary, actRes, snapshot] = await Promise.all([
         checkBackendReadiness().catch(() => ({ status: "degraded", service: "backend" })),
         listNodeHealth(accessToken),
         listReplicationJobs(accessToken),
-        listFiles(accessToken, {
-          limit: 50,
-          q: fileSearch.trim() || undefined,
-          sort_by: "created_at",
-          sort_dir: "desc",
-        }),
+        getOperationsSummary(accessToken).catch(() => null),
         listActivity(accessToken, { limit: 25, scope: "all" }),
+        getAdmissionSnapshot(accessToken).catch(() => null),
       ]);
       setApiStatus(readyRes.status);
       setNodes(nodeRes.storage_nodes);
       setJobs(jobRes.items);
-      setAllFiles(fileRes.items);
+      setOperations(summary);
+      setAdmission(snapshot);
       setAuditLogs(actRes.items);
     } catch (err) {
       pushToast(
@@ -81,7 +87,28 @@ export function AdminConsolePage() {
     } finally {
       setLoading(false);
     }
-  }, [accessToken, fileSearch, pushToast]);
+  }, [accessToken, pushToast]);
+
+  useEffect(() => {
+    if (!accessToken) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      listFiles(accessToken, {
+        limit: 50,
+        q: fileSearch.trim() || undefined,
+        sort_by: "created_at",
+        sort_dir: "desc",
+      }).then((result) => {
+        if (active) setAllFiles(result.items);
+      }).catch(() => {
+        if (active) pushToast("error", "Unable to load files.");
+      });
+    }, fileSearch ? 300 : 0);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [accessToken, fileSearch, fileRefresh, pushToast]);
 
   useEffect(() => {
     void loadAll();
@@ -151,7 +178,10 @@ export function AdminConsolePage() {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => void loadAll()}
+            onClick={() => {
+              setFileRefresh((revision) => revision + 1);
+              void loadAll();
+            }}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
           >
             <RefreshCw className="h-3.5 w-3.5" />
@@ -211,11 +241,35 @@ export function AdminConsolePage() {
                 <Activity className="h-4 w-4 text-amber-600" />
               </div>
               <p className="mt-2 text-xl font-bold text-slate-900">
-                {jobs.filter((j) => j.status === "DEAD").length} dead •{" "}
-                {jobs.filter((j) => j.status === "RETRY").length} retry
+                {operations
+                  ? `${operations.replication_jobs_dead} dead • ${operations.replication_jobs_retrying} retry`
+                  : "Unavailable"}
               </p>
             </div>
           </div>
+
+          {operations && (
+            <dl className="grid grid-cols-2 gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs lg:grid-cols-5">
+              {[
+                ["Active jobs", operations.replication_jobs_active],
+                ["Unpublished events", operations.outbox_waiting],
+                ["Oldest overdue event", operations.outbox_oldest_due_lag_seconds === null
+                  ? "None" : `${operations.outbox_oldest_due_lag_seconds}s`],
+                ["Pending uploads", operations.pending_uploads],
+                ["Corrupt replicas", operations.corrupt_replicas],
+              ].map(([label, value]) => (
+                <div key={label}>
+                  <dt className="text-xs text-slate-500">{label}</dt>
+                  <dd className={`mt-1 text-lg font-semibold tabular-nums ${
+                    label === "Corrupt replicas" && operations.corrupt_replicas > 0
+                      ? "text-rose-700" : "text-slate-900"
+                  }`}>{value}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
+
+          <AdmissionPanel snapshot={admission} />
 
           {/* Storage Nodes */}
           <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs">
@@ -262,7 +316,8 @@ export function AdminConsolePage() {
                         style={{ width: `${pct}%` }}
                       />
                     </div>
-                    <p className="mt-2 text-[11px] text-slate-400">
+                    <CapacityTrend node={node} />
+                    <p className="mt-2 text-[11px] text-slate-500">
                       Heartbeat: {formatRelativeDate(node.last_heartbeat_at)}
                     </p>
                   </div>
@@ -270,6 +325,8 @@ export function AdminConsolePage() {
               })}
             </div>
           </div>
+
+          {accessToken && <IntegrityReport token={accessToken} refresh={fileRefresh} />}
 
           {/* Global User Files Search */}
           <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs">
@@ -463,5 +520,99 @@ export function AdminConsolePage() {
         onClose={() => setDetailFileId(null)}
       />
     </AppShell>
+  );
+}
+
+
+function CapacityTrend({ node }: { node: StorageNodeHealth }) {
+  const rate = node.usage_growth_bytes_per_day;
+  const seconds = node.estimated_seconds_to_full;
+  const eta = seconds == null ? "" : seconds === 0 ? "At capacity"
+    : seconds < 3600 ? "Full in under an hour"
+    : seconds < 86400 ? `Full in about ${Math.ceil(seconds / 3600)} h`
+    : `Full in about ${Math.ceil(seconds / 86400)} days`;
+  return (
+    <p className="mt-2 text-xs text-slate-600" title={`${node.capacity_sample_count} usage readings`}>
+      {rate == null ? "Growth estimate unavailable" :
+        `${rate < 0 ? "−" : rate > 0 ? "+" : ""}${formatBytes(Math.round(Math.abs(rate)))}/day`}
+      {eta && <span className={seconds != null && seconds <= 86400 ? "font-semibold text-amber-800" : ""}> · {eta}</span>}
+    </p>
+  );
+}
+
+function IntegrityReport({ token, refresh }: { token: string; refresh: number }) {
+  const [open, setOpen] = useState(false);
+  const [offset, setOffset] = useState(0);
+  const [issues, setIssues] = useState<IntegrityIssue[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    setFailed(false);
+    setIssues(null);
+    listIntegrityIssues(token, offset).then(rows => {
+      if (active) setIssues(rows);
+    }).catch(() => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [open, offset, refresh, token]);
+  return (
+    <details className="rounded-2xl border bg-white p-5 text-xs text-slate-600"
+      onToggle={event => setOpen(event.currentTarget.open)}>
+      <summary className="cursor-pointer text-sm font-semibold text-slate-900">File integrity report</summary>
+      <p className="my-3">Versions below their replica target or flagged as corrupt or missing, including Trash. Counts use stored verification records, not a live scan.</p>
+      {failed ? <p role="alert">Report unavailable. Refresh to retry.</p>
+        : !issues ? <p role="status">Loading versions…</p>
+        : issues.length === 0 ? <p>{offset ? "No more results." : "No flagged versions."}</p>
+        : issues.slice(0, 10).map(row => (
+          <div className="flex flex-wrap justify-between gap-2 border-t border-slate-200 py-3" key={row.file_id + "/" + row.version_number}>
+            <div className="min-w-0">
+              <p className="break-all font-medium text-slate-900">{row.filename} · v{row.version_number}{row.in_trash && " · Trash"}</p>
+              <code className="break-all text-[11px]">{row.file_id}</code>
+            </div>
+            <div className={row.verified === 0 ? "text-rose-700" : "text-amber-800"}>
+              {row.verified}/{row.required} verified · {row.damaged} corrupt or missing
+            </div>
+          </div>
+        ))}
+      <div className="mt-3 flex gap-5 font-semibold text-indigo-700">
+        {offset > 0 && <button onClick={() => setOffset(offset - 10)}>Previous</button>}
+        {issues && issues.length > 10 && <button onClick={() => setOffset(offset + 10)}>Next</button>}
+      </div>
+    </details>
+  );
+}
+
+
+function AdmissionPanel({ snapshot }: { snapshot: AdmissionSnapshot | null }) {
+  const blocked = snapshot?.decisions.filter(item => item.outcome !== "admitted") ?? [];
+  const admitted = snapshot?.decisions.reduce((n, item) =>
+    item.outcome === "admitted" ? n + item.count : n, 0);
+  return (
+    <section className="rounded-2xl border bg-white p-5 text-xs text-slate-600">
+      <h2 className="text-sm font-semibold text-slate-900">Request admission</h2>
+      {!snapshot ? <p role="status" className="mt-2">Admission metrics unavailable.</p> : (
+        <>
+          <p className="mt-1">Counts since this API process started. Transfer slots show current usage.</p>
+          <div className="mt-3 flex flex-wrap gap-x-6 gap-y-2 tabular-nums">
+            <span>{admitted?.toLocaleString()} admitted</span>
+            {snapshot.transfer_slots.map(slot => (
+              <span key={slot.transfer}>{slot.active} / {slot.limit} {slot.transfer} slots in use</span>
+            ))}
+          </div>
+          <details className="mt-3 border-t border-slate-200 pt-3">
+            <summary className="cursor-pointer font-semibold text-indigo-700">
+              {blocked.reduce((n, item) => n + item.count, 0).toLocaleString()} rejected requests
+            </summary>
+            {blocked.length === 0 && <p className="mt-2">No admission rejections recorded.</p>}
+            {blocked.map(item => (
+              <div key={item.policy + "/" + item.outcome} className="mt-2 flex justify-between gap-2">
+                <span>{item.policy} · {item.outcome.replaceAll("_", " ")}</span>
+                <strong>{item.count.toLocaleString()}</strong>
+              </div>
+            ))}
+          </details>
+        </>
+      )}
+    </section>
   );
 }

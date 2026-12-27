@@ -1,0 +1,50 @@
+# Standalone PostgreSQL PITR stack. Use a separate Compose project.
+x-postgres-image: &postgres-image
+  build:
+    context: ./infrastructure/postgres
+
+services:
+  postgres-pitr:
+    <<: *postgres-image
+    environment:
+      POSTGRES_DB: ${DFMS_PITR_POSTGRES_DB:-file_metadata}
+      POSTGRES_USER: ${DFMS_PITR_POSTGRES_USER:-pitr_admin}
+      POSTGRES_PASSWORD: ${DFMS_PITR_POSTGRES_PASSWORD:?Set the isolated PostgreSQL password}
+    command:
+      - postgres
+      - -c
+      - wal_level=replica
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_timeout=${DFMS_PITR_ARCHIVE_TIMEOUT:-60s}
+      - -c
+      - "archive_command=dfms-archive-wal '%p' '%f'"
+    volumes:
+      - pitr_primary_data:/var/lib/postgresql/data
+      - pitr_archive:/pitr
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  postgres-pitr-restore:
+    <<: *postgres-image
+    profiles: [restore]
+    user: postgres
+    network_mode: none
+    entrypoint: [dfms-pitr-restore]
+    environment:
+      DFMS_PITR_BASE_ID: ${DFMS_PITR_BASE_ID:-}
+      DFMS_PITR_TARGET_NAME: ${DFMS_PITR_TARGET_NAME:-}
+      DFMS_PITR_TARGET_TIME: ${DFMS_PITR_TARGET_TIME:-}
+    volumes:
+      - pitr_restore_data:/var/lib/postgresql/data
+      - pitr_archive:/pitr:ro
+
+volumes:
+  pitr_primary_data:
+  pitr_archive:
+  pitr_restore_data:
+    name: ${COMPOSE_PROJECT_NAME}_pitr_restore_${DFMS_PITR_RESTORE_TARGET:-01}

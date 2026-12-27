@@ -901,3 +901,136 @@ def test_worker_backfills_legacy_content_only_after_checksum_validation(
     assert replica is not None
     assert replica.status == "VERIFIED"
     assert replica.checksum == hashlib.sha256(CONTENT).hexdigest()
+
+
+def test_periodic_scheduler_respects_backlog_and_reuses_completed_jobs(
+    replication_environment: ReplicationEnvironment,
+) -> None:
+    environment = replication_environment
+    db = environment.db
+    scheduler = ReplicationEngine(maintenance_batch_size=1, maintenance_max_pending_per_type=1)
+    now = datetime.now(timezone.utc)
+
+    assert scheduler.schedule_maintenance(db, now=now) == 2
+    scheduled = db.scalars(
+        select(ReplicationJob).where(ReplicationJob.idempotency_key.startswith("maintenance:"))
+    ).all()
+    assert {job.job_type for job in scheduled} == {"RECONCILE", "VERIFY"}
+    assert scheduler.schedule_maintenance(db, now=now + timedelta(days=1)) == 0
+
+    reconcile = next(job for job in scheduled if job.job_type == "RECONCILE")
+    reconcile.status = "COMPLETED"
+    reconcile.updated_at = now
+    event = db.scalar(select(OutboxEvent).where(OutboxEvent.job_id == reconcile.job_id))
+    event.status = "PUBLISHED"
+    event.published_at = now
+    db.commit()
+
+    assert scheduler.schedule_maintenance(db, now=now + timedelta(seconds=59)) == 0
+    assert scheduler.schedule_maintenance(db, now=now + timedelta(seconds=61)) == 1
+    assert reconcile.status == "PENDING"
+    assert reconcile.dispatch_generation == 2
+    assert db.scalar(select(func.count()).select_from(OutboxEvent).where(
+        OutboxEvent.job_id == reconcile.job_id,
+    )) == 1
+    assert db.scalar(select(func.count()).select_from(ReplicationJob)) == 3
+
+
+def test_confirmed_stale_periodic_job_recovers_without_another_broker_event(
+    replication_environment: ReplicationEnvironment,
+) -> None:
+    environment = replication_environment
+    db = environment.db
+    scheduler = environment.replication
+    now = datetime.now(timezone.utc)
+    scheduler.schedule_maintenance(db, now=now)
+    job = db.scalar(select(ReplicationJob).where(ReplicationJob.job_type == "VERIFY"))
+    event = db.scalar(select(OutboxEvent).where(OutboxEvent.job_id == job.job_id))
+    event.status = "PUBLISHED"
+    event.published_at = now - timedelta(minutes=10)
+    db.commit()
+
+    assert OutboxEngine().reconcile_jobs(db, now=now) == 0
+    assert scheduler.claim_job(db, job_id=job.job_id, now=now, dispatch_event_key="old-event") is None
+    claim = scheduler.claim_stale_periodic_job(db, now=now)
+    assert claim == (job.job_id, job.lock_token)
+    db.commit()
+    job_id, token = claim
+    assert scheduler.process(db, job_id=job_id, storage=environment.storage, lock_token=token, now=now)
+    assert job.status == "COMPLETED"
+    assert job.dispatch_generation == 1
+    assert db.scalar(select(func.count()).select_from(OutboxEvent).where(OutboxEvent.job_id == job_id)) == 1
+
+
+def test_outbox_redispatch_limits_repair_rows_per_pass(
+    replication_environment: ReplicationEnvironment,
+) -> None:
+    environment = replication_environment
+    db = environment.db
+    now = datetime.now(timezone.utc)
+    original_job = _get_job(environment, environment.job_id)
+    for suffix in ("a", "b", "c"):
+        created = environment.replication.enqueue(
+            db, file_id=original_job.file_id, version_id=original_job.version_id,
+            target_count=1, job_type="RECONCILE", idempotency_key=f"legacy:{suffix}",
+        )
+        event = db.scalar(select(OutboxEvent).where(OutboxEvent.job_id == created.job_id))
+        event.status = "PUBLISHED"
+        event.published_at = now - timedelta(minutes=10)
+    db.commit()
+
+    outbox = OutboxEngine()
+    assert [outbox.reconcile_jobs(db, now=now, limit=1) for _ in range(4)] == [1, 1, 1, 0]
+    assert db.scalar(select(func.count()).select_from(OutboxEvent)) == 7
+
+
+def test_repair_preserves_corrupt_evidence(replication_environment):
+    from backend.database.models import AuditLog
+
+    env = replication_environment
+    assert _process_next(env)
+    replica = env.db.scalar(select(FileReplica).where(FileReplica.node_id == env.nodes[0].node_id))
+    original = replica.object_key
+    store = env.stores["node-1"].objects
+    store[f"distributed-files/{original}"] = b"evidence"
+    replica.status = "CORRUPT"
+    env.replication.enqueue(
+        env.db, file_id=env.file.file_id, version_id=replica.version_id,
+        target_count=3, idempotency_key="repair-quarantined-copy",
+    )
+    env.db.commit()
+    assert _process_next(env)
+    assert replica.status == "VERIFIED" and replica.object_key != original
+    assert store[f"distributed-files/{original}"] == b"evidence"
+    assert store[f"distributed-files/{replica.object_key}"] == CONTENT
+    event = env.db.scalar(select(AuditLog).where(AuditLog.action == "replica_repaired"))
+    assert event.details["previous_object_key"] == original
+    assert event.details["replacement_object_key"] == replica.object_key
+
+
+def test_cold_start_defers_replication_without_spending_attempts(replication_environment):
+    env = replication_environment
+    job = _get_job(env, env.job_id)
+    now = datetime.now(timezone.utc) + timedelta(seconds=1)
+    for node in env.nodes:
+        node.last_heartbeat_at = now - timedelta(hours=1)
+    env.db.commit()
+    for generation in range(job.max_attempts + 1):
+        previous = job.dispatch_generation
+        assert env.replication.claim_job(env.db, job_id=job.job_id, now=now) is None
+        env.db.commit()
+        assert job.status == "RETRY" and job.attempt_count == 0
+        assert env.file.work_lock_token is None and job.lock_token is None
+        assert job.dispatch_generation == previous + 1
+        event = env.db.scalar(select(OutboxEvent).where(
+            OutboxEvent.event_key == f"job:{job.job_id}:dispatch:{job.dispatch_generation}"))
+        assert event and event.available_at.replace(tzinfo=timezone.utc) > now
+        now = job.available_at.replace(tzinfo=timezone.utc) + timedelta(seconds=1)
+    for node in env.nodes:
+        node.last_heartbeat_at = now
+    env.db.commit()
+    token = env.replication.claim_job(env.db, job_id=job.job_id, now=now)
+    env.db.commit()
+    assert token and job.attempt_count == 1
+    assert env.replication.process(env.db, job_id=job.job_id, storage=env.storage, lock_token=token, now=now)
+    assert job.status == "COMPLETED"

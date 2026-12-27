@@ -1,0 +1,34 @@
+#!/bin/sh
+set -eu
+
+backup_id=${1:?Supply a unique base backup ID}
+case "$backup_id" in
+    *[!a-zA-Z0-9_-]*) echo 'Invalid base backup ID' >&2; exit 1 ;;
+esac
+
+directory=/pitr/base
+destination="$directory/$backup_id"
+lock="$directory/.lock-$backup_id"
+mkdir -- "$lock"
+temporary=
+cleanup() {
+    if [ -n "$temporary" ]; then
+        rm -rf -- "$temporary"
+    fi
+    rmdir -- "$lock"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+if [ -e "$destination" ]; then
+    printf 'Base backup already exists: %s\n' "$backup_id" >&2
+    exit 1
+fi
+temporary=$(mktemp -d "$directory/.backup.XXXXXXXX")
+pg_basebackup --host=/var/run/postgresql --username="$POSTGRES_USER" --no-password \
+    --pgdata="$temporary" --format=plain --wal-method=stream --manifest-checksums=SHA256
+pg_verifybackup "$temporary"
+mv -T -- "$temporary" "$destination"
+temporary=
+sync -f "$directory"
+printf 'Verified base backup: %s\n' "$backup_id"

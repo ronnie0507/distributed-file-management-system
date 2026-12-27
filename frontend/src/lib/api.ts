@@ -25,6 +25,20 @@ export interface ManagedAccount extends DfmsUser {
   suspended_at: string | null;
 }
 
+export interface OperationsSummary {
+  outbox_waiting: number;
+  outbox_oldest_due_lag_seconds: number | null;
+  replication_jobs_retrying: number;
+  replication_jobs_dead: number;
+  replication_jobs_active: number;
+  corrupt_replicas: number;
+  pending_uploads: number;
+}
+
+export function getOperationsSummary(accessToken: string): Promise<OperationsSummary> {
+  return apiRequest("/api/admin/operations", accessToken);
+}
+
 export function listManagedAccounts(accessToken: string, search: string, offset: number): Promise<{
   items: ManagedAccount[];
   total: number;
@@ -54,16 +68,46 @@ export interface FirebaseAuthResponse {
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
+  readonly retryAfterSeconds?: number;
+  readonly uploadRepairPart?: number;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    options?: { retryAfterSeconds?: number; uploadRepairPart?: number },
+  ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
+    this.retryAfterSeconds = options?.retryAfterSeconds;
+    this.uploadRepairPart = options?.uploadRepairPart;
   }
 }
 
+function unsignedHeader(value: string | null): number | undefined {
+  if (!value || !/^\d+$/.test(value)) return undefined;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) ? parsed : undefined;
+}
+
 async function parseErrorResponse(response: Response): Promise<ApiError> {
+  let retryAfterSeconds: number | undefined;
+  if (response.status === 429 || response.status === 503) {
+    const retryAfter = response.headers.get("Retry-After");
+    retryAfterSeconds = unsignedHeader(retryAfter);
+    if (retryAfter && retryAfterSeconds === undefined && /[a-z]/i.test(retryAfter)) {
+      const retryAt = Date.parse(retryAfter);
+      if (Number.isFinite(retryAt)) {
+        retryAfterSeconds = Math.max(0, Math.ceil((retryAt - Date.now()) / 1000));
+      }
+    }
+  }
+  const options = {
+    retryAfterSeconds,
+    uploadRepairPart: unsignedHeader(response.headers.get("X-Upload-Repair-Part")),
+  };
   try {
     const data = await response.json();
     const err = data?.error;
@@ -72,6 +116,7 @@ async function parseErrorResponse(response: Response): Promise<ApiError> {
         response.status,
         typeof err.code === "string" ? err.code : "API_ERROR",
         err.message,
+        options,
       );
     }
   } catch {
@@ -81,6 +126,7 @@ async function parseErrorResponse(response: Response): Promise<ApiError> {
     response.status,
     "API_ERROR",
     `Request failed with status ${response.status}.`,
+    options,
   );
 }
 
@@ -245,24 +291,39 @@ export async function uploadFileWithProgress(
       expected_version: versionTarget?.expectedVersion,
     }),
   });
+  const { part_size: partSize } = session;
+  async function sendPart(index: number) {
+    const end = Math.min(file.size, (index + 1) * partSize);
+    const body = new FormData();
+    body.append("part", file.slice(index * partSize, end), "part");
+    await apiRequest<UploadSessionInfo>(`/api/uploads/${uploadId}/parts/${index}`, accessToken, {
+      method: "PUT",
+      body,
+      signal,
+    });
+    options.onProgress?.(Math.min(99, Math.round((end / file.size) * 100)));
+  }
   if (session.state === "PENDING") {
-    const { part_size: partSize } = session;
     for (let index = session.next_part; index * partSize < file.size; index += 1) {
-      const end = Math.min(file.size, (index + 1) * partSize);
-      const body = new FormData();
-      body.append("part", file.slice(index * partSize, end), "part");
-      await apiRequest<UploadSessionInfo>(`/api/uploads/${uploadId}/parts/${index}`, accessToken, {
-        method: "PUT",
-        body,
-        signal,
-      });
-      options.onProgress?.(Math.min(99, Math.round((end / file.size) * 100)));
+      await sendPart(index);
     }
   }
-  return apiRequest<FileItem>(`/api/uploads/${uploadId}/complete`, accessToken, {
+  const complete = () => apiRequest<FileItem>(`/api/uploads/${uploadId}/complete`, accessToken, {
     method: "POST",
     signal,
   });
+  try {
+    return await complete();
+  } catch (error) {
+    if (
+      !(error instanceof ApiError) || error.code !== "UPLOAD_PART_REPAIR_REQUIRED" ||
+      error.uploadRepairPart === undefined || error.uploadRepairPart * partSize >= file.size
+    ) {
+      throw error;
+    }
+    await sendPart(error.uploadRepairPart);
+    return complete();
+  }
 }
 
 export function cancelUpload(accessToken: string, uploadId: string): Promise<void> {
@@ -485,4 +546,28 @@ export async function checkBackendReadiness(): Promise<{ status: string; service
   const response = await fetch("/api/health/ready");
   if (!response.ok) throw await parseErrorResponse(response);
   return (await response.json()) as { status: string; service: string };
+}
+
+export interface IntegrityIssue {
+  file_id: string;
+  filename: string;
+  version_number: number;
+  verified: number;
+  damaged: number;
+  required: number;
+  in_trash: boolean;
+}
+
+export function listIntegrityIssues(token: string, offset: number) {
+  return apiRequest<IntegrityIssue[]>(`/api/admin/integrity?offset=${offset}&limit=11`, token);
+}
+
+export interface AdmissionSnapshot {
+  scope: "process";
+  decisions: { policy: string; outcome: string; count: number }[];
+  transfer_slots: { transfer: string; active: number; limit: number }[];
+}
+
+export function getAdmissionSnapshot(token: string): Promise<AdmissionSnapshot> {
+  return apiRequest("/api/admin/admission", token);
 }

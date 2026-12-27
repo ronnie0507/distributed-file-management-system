@@ -1,3 +1,4 @@
+import { useSearchParams } from "react-router-dom";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
   ChevronRight,
@@ -44,7 +45,15 @@ export function MyFilesPage() {
   const { pushToast } = useToast();
   const { enqueueUploads, uploadRevision } = useUploads();
 
-  const [currentFolderId, setCurrentFolderId] = useState<string | null>(null);
+  const [params, setParams] = useSearchParams();
+  const currentFolderId = params.get("folder");
+  const foldersOnly = !currentFolderId && params.get("view") === "folders";
+  const filesOnly = !currentFolderId && params.get("view") === "files";
+  function setCurrentFolderId(id: string | null) {
+    setSearch("");
+    setSelectedIds(new Set());
+    setParams(id ? { folder: id } : {});
+  }
   const [breadcrumbs, setBreadcrumbs] = useState<BreadcrumbItem[]>([]);
   const [folders, setFolders] = useState<FolderItem[]>([]);
   const [allFolders, setAllFolders] = useState<FolderItem[]>([]);
@@ -75,6 +84,14 @@ export function MyFilesPage() {
     if (!accessToken) return;
     setLoading(true);
     try {
+      if (foldersOnly) {
+        const result = await listFolders(accessToken, null, true);
+        setFolders(result.items.filter(folder => folder.name.toLowerCase().includes(search.trim().toLowerCase())));
+        setAllFolders(result.items);
+        setBreadcrumbs([]);
+        setFiles([]);
+        return;
+      }
       const [folderRes, allFolderRes, fileRes] = await Promise.all([
         listFolders(accessToken, currentFolderId),
         listFolders(accessToken, null, true),
@@ -82,14 +99,14 @@ export function MyFilesPage() {
           limit: 100,
           owner_id: user?.user_id,
           folder_id: currentFolderId,
-          root_only: currentFolderId === null && !search.trim(),
+          root_only: !filesOnly && currentFolderId === null && !search.trim(),
           q: search.trim() || undefined,
           mime_prefix: mimePrefix || undefined,
           sort_by: sortBy,
           sort_dir: sortDir,
         }),
       ]);
-      setFolders(search.trim() ? [] : folderRes.items);
+      setFolders(filesOnly || search.trim() ? [] : folderRes.items);
       setBreadcrumbs(folderRes.breadcrumbs);
       setAllFolders(allFolderRes.items);
       setFiles(fileRes.items);
@@ -104,6 +121,8 @@ export function MyFilesPage() {
   }, [
     accessToken,
     currentFolderId,
+    filesOnly,
+    foldersOnly,
     user?.user_id,
     search,
     mimePrefix,
@@ -235,7 +254,7 @@ export function MyFilesPage() {
 
   return (
     <AppShell
-      title="My Files"
+      title={foldersOnly ? "All Folders" : filesOnly ? "All Files" : "My Files"}
       subtitle="Browse, organize, preview, and share your distributed files."
       actions={
         <div className="flex items-center gap-2">
@@ -310,11 +329,12 @@ export function MyFilesPage() {
                 type="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search files…"
+                placeholder={foldersOnly ? "Search folders…" : "Search files…"}
                 className="w-44 rounded-lg border border-slate-200 py-1.5 pr-3 pl-8 text-xs text-slate-800 outline-none focus:border-indigo-500 sm:w-56"
               />
             </div>
 
+            {!foldersOnly && <>
             <select
               aria-label="Filter by type"
               value={mimePrefix}
@@ -343,6 +363,7 @@ export function MyFilesPage() {
               <option value="filename:asc">Name A–Z</option>
               <option value="file_size:desc">Largest first</option>
             </select>
+            </>}
 
             <div className="flex rounded-lg border border-slate-200 p-0.5">
               <button
@@ -415,7 +436,7 @@ export function MyFilesPage() {
               This location is empty
             </h3>
             <p className="mt-1 text-xs text-slate-500">
-              Create a folder or upload files to get started.
+              {search.trim() ? "Try a different search." : foldersOnly ? "Create a folder to get started." : "Upload files to get started."}
             </p>
           </div>
         ) : viewMode === "grid" ? (

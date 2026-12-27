@@ -83,6 +83,8 @@ class AuditLog(Base):
         Index("idx_audit_logs_actor", "actor_user_id"),
         Index("idx_audit_logs_resource", "resource_type", "resource_id"),
         Index("idx_audit_logs_created_at", "created_at"),
+        # Anonymous auth events are append-only and cannot use INSERT RETURNING under RLS.
+        {"implicit_returning": False},
     )
 
     audit_id: Mapped[UUID] = mapped_column(
@@ -164,6 +166,24 @@ class FileMetadata(Base):
     )
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     purged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class LegacyUploadRequest(Base):
+    __tablename__ = "legacy_upload_requests"
+    __table_args__ = (Index("idx_legacy_upload_requests_file_id", "file_id"),)
+
+    actor_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.user_id", ondelete="CASCADE"), primary_key=True,
+    )
+    key_digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    request_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    file_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("files.file_id", ondelete="SET NULL", deferrable=True, initially="DEFERRED"),
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(),
+    )
 
 
 class Folder(Base):
@@ -385,6 +405,7 @@ class ReplicationJob(Base):
         ),
         UniqueConstraint("idempotency_key", name="uq_replication_job_idempotency"),
         Index("idx_replication_jobs_due", "status", "available_at"),
+        Index("idx_replication_jobs_type_version_status", "job_type", "version_id", "status"),
     )
 
     job_id: Mapped[UUID] = mapped_column(

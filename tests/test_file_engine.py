@@ -4,8 +4,9 @@ from typing import BinaryIO
 from uuid import uuid4
 
 import pytest
+from urllib3.exceptions import EmptyPoolError, MaxRetryError, NewConnectionError, ReadTimeoutError
 
-from backend.engines.files import ChecksumMismatchError, FileEngine, FileTooLargeError
+from backend.engines.files import ChecksumMismatchError, FileEngine, FileTooLargeError, MinioObjectStore
 
 
 class MemoryObjectReader(BytesIO):
@@ -157,3 +158,68 @@ def test_store_content_requires_positive_version() -> None:
             source=BytesIO(b"data"),
             content_type="text/plain",
         )
+
+
+@pytest.mark.parametrize("stored", [b"ab", b"abcd" * 100])
+def test_open_verified_content_bounds_read_and_rejects_size_mismatch(
+    stored: bytes, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = MemoryObjectStore()
+    reader = MemoryObjectReader(stored)
+    original_read = reader.read
+    bytes_read = 0
+    released = False
+
+    def read(size: int) -> bytes:
+        nonlocal bytes_read
+        content = original_read(size)
+        bytes_read += len(content)
+        assert bytes_read <= 4
+        return content
+
+    def release_conn() -> None:
+        nonlocal released
+        released = True
+
+    monkeypatch.setattr(store, "get_object", lambda **_kwargs: reader)
+    monkeypatch.setattr(reader, "read", read)
+    monkeypatch.setattr(reader, "release_conn", release_conn)
+    with pytest.raises(ChecksumMismatchError, match="size"):
+        FileEngine(store).open_verified_content(
+            "stored", hashlib.sha256(stored).hexdigest(), expected_size=3,
+        )
+    assert reader.closed and released
+
+
+def test_minio_connection_checkout_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = MinioObjectStore(endpoint="storage.invalid:9000", access_key="test", secret_key="test")
+    manager = store._client._http
+    pool = manager.connection_from_url("http://storage.invalid:9000")
+    queue = pool.pool
+    checkout = queue.get
+    for _ in range(queue.maxsize):
+        checkout(block=False)
+
+    def exhausted_checkout(block: bool, timeout: float | None = None):
+        assert block
+        assert timeout is not None and 0 < timeout <= 3
+        return checkout(block=False)
+
+    with monkeypatch.context() as patches:
+        patches.setattr(queue, "get", exhausted_checkout)
+        with pytest.raises(EmptyPoolError):
+            store.health_check()
+
+
+def test_minio_transport_retries_only_one_connection_failure() -> None:
+    store = MinioObjectStore(endpoint="storage.invalid:9000", access_key="test", secret_key="test")
+    pool = store._client._http.connection_from_url("http://storage.invalid:9000")
+    retries = pool.retries
+    connect_error = NewConnectionError(pool, "simulated connection failure")
+    next_attempt = retries.increment("PUT", "/", error=connect_error, _pool=pool)
+    assert next_attempt.total == 0
+    with pytest.raises(MaxRetryError):
+        next_attempt.increment("PUT", "/", error=connect_error, _pool=pool)
+    with pytest.raises(MaxRetryError):
+        retries.increment("GET", "/", error=ReadTimeoutError(pool, "/", "simulated read timeout"), _pool=pool)
+    assert not retries.is_retry("GET", 503, has_retry_after=True)

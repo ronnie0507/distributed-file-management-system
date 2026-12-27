@@ -33,13 +33,14 @@ from backend.engines.firebase_auth import (
 )
 from backend.engines import firebase_auth as firebase_auth_engine
 import backend.api.routes.auth as auth_routes
+from backend.api.rate_limit import RateDecision
 import backend.main as main_module
 from backend.main import app
 
 
 class AllowAllRateLimiter:
-    async def allow(self, _key: str, *, limit: int, window_seconds: int) -> bool:
-        return True
+    async def admit(self, _policy, *, client_ip, user_id) -> RateDecision:
+        return RateDecision()
 
     async def aclose(self) -> None:
         return None
@@ -445,3 +446,42 @@ def test_firebase_admin_requires_verified_email_and_bound_uid(
     assert asyncio.run(_post_firebase("unverified")).status_code == 403
     assert asyncio.run(_post_firebase("original")).status_code == 200
     assert asyncio.run(_post_firebase("other")).status_code == 403
+
+
+def test_local_admin_bootstrap_is_scoped_and_binds_uid(firebase_env, monkeypatch):
+    monkeypatch.setenv("DFMS_ADMIN_EMAILS", "local@example.com,other@example.com")
+    monkeypatch.setenv("DFMS_LOCAL_ADMIN_EMAIL", "local@example.com")
+    monkeypatch.setattr(
+        auth_routes, "verify_firebase_id_token",
+        lambda token: FirebaseIdentity(uid=token, email="other@example.com" if token == "other" else "local@example.com", email_verified=False),
+    )
+    monkeypatch.setenv("APP_ENV", "production")
+    assert asyncio.run(_post_firebase("first")).status_code == 403
+    monkeypatch.setenv("APP_ENV", "development")
+    assert asyncio.run(_post_firebase("other")).status_code == 403
+    assert asyncio.run(_post_firebase("first")).json()["user"]["role"] == "admin"
+    assert asyncio.run(_post_firebase("first")).status_code == 200
+    assert asyncio.run(_post_firebase("replacement")).status_code == 403
+
+
+def test_recovery_preserves_firebase_links_and_roles(firebase_env, monkeypatch):
+    monkeypatch.setenv("DFMS_RECOVERY_MODE", "read-only")
+    monkeypatch.setattr(app, "middleware_stack", None)
+    monkeypatch.setenv("DFMS_ADMIN_EMAILS", "new@example.com,user@dfms.local")
+    monkeypatch.setattr(
+        auth_routes, "verify_firebase_id_token",
+        lambda email: FirebaseIdentity(uid="existing-uid", email=email, email_verified=True),
+    )
+    for email in ("new@example.com", "user@dfms.local"):
+        response = asyncio.run(_post_firebase(email))
+        assert response.status_code == 503
+        assert response.json()["error"]["code"] == "RECOVERY_READ_ONLY"
+    with firebase_env() as db:
+        assert db.query(User).count() == 2
+        viewer = db.query(User).filter_by(role="viewer").one()
+        assert viewer.firebase_uid is None
+        viewer.firebase_uid = "existing-uid"
+        db.commit()
+    response = asyncio.run(_post_firebase("user@dfms.local"))
+    assert response.status_code == 200
+    assert response.json()["user"]["role"] == "viewer"

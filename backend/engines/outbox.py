@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import or_, select
+from sqlalchemy import String, and_, cast, literal, or_, select
 from sqlalchemy.orm import Session
 
 if __package__ == "backend.engines":
@@ -13,6 +13,26 @@ else:
 
 
 _PUBLISH_LEASE_SECONDS = 30
+PERIODIC_JOB_KEY_PREFIX = "maintenance:"
+OUTBOX_STALE_AFTER_SECONDS = 300
+
+
+def due_job(now: datetime):
+    return or_(
+        ReplicationJob.status.in_(("PENDING", "RETRY")) & (ReplicationJob.available_at <= now),
+        (ReplicationJob.status == "PROCESSING") & (ReplicationJob.locked_until <= now),
+    )
+
+
+def current_dispatch_event():
+    return and_(
+        OutboxEvent.job_id == ReplicationJob.job_id,
+        OutboxEvent.event_key.endswith(literal(":dispatch:") + cast(ReplicationJob.dispatch_generation, String)),
+    )
+
+
+def published_before(cutoff: datetime):
+    return and_(OutboxEvent.status == "PUBLISHED", OutboxEvent.published_at <= cutoff)
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -65,69 +85,50 @@ class OutboxEngine:
         db: Session,
         *,
         now: datetime | None = None,
-        stale_after_seconds: int = 300,
+        stale_after_seconds: int = OUTBOX_STALE_AFTER_SECONDS,
+        limit: int = 32,
     ) -> int:
-        if stale_after_seconds < 1:
-            raise ValueError("stale_after_seconds must be positive")
+        if stale_after_seconds < 1 or limit < 1:
+            raise ValueError("outbox reconciliation interval and batch limit must be positive")
         current_time = now or datetime.now(timezone.utc)
-        eligible = or_(
-            ReplicationJob.status.in_(("PENDING", "RETRY"))
-            & (ReplicationJob.available_at <= current_time),
-            (ReplicationJob.status == "PROCESSING")
-            & (ReplicationJob.locked_until <= current_time),
-        )
-        repaired = 0
         jobs = db.scalars(
             select(ReplicationJob)
-            .where(eligible)
+            .outerjoin(OutboxEvent, current_dispatch_event())
+            .where(
+                due_job(current_time),
+                or_(
+                    ReplicationJob.attempt_count >= ReplicationJob.max_attempts,
+                    OutboxEvent.event_id.is_(None),
+                    and_(
+                        ~ReplicationJob.idempotency_key.startswith(PERIODIC_JOB_KEY_PREFIX),
+                        published_before(current_time - timedelta(seconds=stale_after_seconds)),
+                    ),
+                ),
+            )
             .order_by(ReplicationJob.created_at, ReplicationJob.job_id)
-        )
+            .limit(limit)
+            .with_for_update(of=ReplicationJob, skip_locked=True)
+        ).all()
         for job in jobs:
             if job.attempt_count >= job.max_attempts:
                 job.status = "DEAD"
                 job.locked_until = None
                 job.lock_token = None
                 job.last_error = job.last_error or "Background job retry limit reached"
-                job.dispatch_generation += 1
-                self.enqueue_job(
-                    db,
-                    job_id=job.job_id,
-                    job_type=job.job_type,
-                    idempotency_key=job.idempotency_key,
-                    dispatch_generation=job.dispatch_generation,
-                    available_at=current_time,
-                )
-                repaired += 1
-                continue
-            current_key = (
-                f"job:{job.job_id}:dispatch:{job.dispatch_generation}"
+                available_at = current_time
+            else:
+                available_at = job.available_at
+            job.dispatch_generation += 1
+            self.enqueue_job(
+                db,
+                job_id=job.job_id,
+                job_type=job.job_type,
+                idempotency_key=job.idempotency_key,
+                dispatch_generation=job.dispatch_generation,
+                available_at=available_at,
             )
-            event = db.scalar(
-                select(OutboxEvent)
-                .where(OutboxEvent.event_key == current_key)
-            )
-            should_enqueue = event is None
-            if (
-                event is not None
-                and event.status == "PUBLISHED"
-                and event.published_at is not None
-                and _as_utc(event.published_at)
-                <= current_time - timedelta(seconds=stale_after_seconds)
-            ):
-                should_enqueue = True
-            if should_enqueue:
-                job.dispatch_generation += 1
-                self.enqueue_job(
-                    db,
-                    job_id=job.job_id,
-                    job_type=job.job_type,
-                    idempotency_key=job.idempotency_key,
-                    dispatch_generation=job.dispatch_generation,
-                    available_at=job.available_at,
-                )
-                repaired += 1
         db.flush()
-        return repaired
+        return len(jobs)
 
     def claim_next(
         self,

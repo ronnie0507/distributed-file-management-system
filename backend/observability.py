@@ -57,8 +57,15 @@ def request_context_values(request: Request) -> tuple[str, str | None]:
         request_id = str(uuid4())
     request.state.request_id = request_id
 
-    client_ip = request.headers.get("x-real-ip")
-    if not client_ip and request.client is not None:
-        client_ip = request.client.host
+    client_ip = client_ip_for_request(request)
     request.state.client_ip = client_ip
     return request_id, client_ip
+
+
+def client_ip_for_request(request: Request) -> str | None:
+    # Enable only behind an ingress that overwrites X-Real-IP.
+    if os.getenv("DFMS_TRUST_X_REAL_IP", "false").lower() == "true":
+        forwarded = request.headers.get("x-real-ip")
+        if forwarded:
+            return forwarded
+    return request.client.host if request.client else None

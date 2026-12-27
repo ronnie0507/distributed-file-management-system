@@ -44,6 +44,7 @@ export function formatRelativeDate(iso: string | null | undefined): string {
 
 export type FileCategory =
   | "image"
+  | "presentation"
   | "pdf"
   | "text"
   | "video"
@@ -60,6 +61,7 @@ export function inferMimeFromFilename(filename: string): string | null {
     gif: "image/gif",
     webp: "image/webp",
     svg: "image/svg+xml",
+    pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     pdf: "application/pdf",
     txt: "text/plain",
     md: "text/markdown",
@@ -97,6 +99,7 @@ export function getFileCategory(
   filename: string,
 ): FileCategory {
   const mime = getEffectiveMime(mimeType, filename).toLowerCase();
+  if (/\.pptx$/i.test(filename) || mime === "application/vnd.openxmlformats-officedocument.presentationml.presentation") return "presentation";
   if (mime.startsWith("image/")) return "image";
   if (mime === "application/pdf") return "pdf";
   if (
@@ -123,5 +126,5 @@ export function isPreviewSupported(
   filename: string,
 ): boolean {
   const cat = getFileCategory(mimeType, filename);
-  return cat === "image" || cat === "pdf" || cat === "text" || cat === "video";
+  return cat === "presentation" || cat === "image" || cat === "pdf" || cat === "text" || cat === "video";
 }

@@ -268,8 +268,26 @@ def firebase_login(
     user = db.scalar(select(User).where(User.email == identity.email).with_for_update())
     if user is not None and user.firebase_uid not in (None, identity.uid):
         raise HTTPException(403, detail={"code": "IDENTITY_MISMATCH", "message": "This identity is not linked to the account."})
-    if (is_admin_email or (user is not None and (user.firebase_uid is None or user.role == "admin"))) and not identity.email_verified:
+    # A development-only bootstrap for a pre-existing Firebase account.
+    # Never claim an unlinked legacy profile or replace an existing UID.
+    local_admin = (
+        os.getenv("APP_ENV") == "development"
+        and is_admin_email
+        and identity.email == os.getenv("DFMS_LOCAL_ADMIN_EMAIL", "").strip().lower()
+        and (user is None or user.firebase_uid == identity.uid)
+    )
+    if (is_admin_email or (user is not None and (user.firebase_uid is None or user.role == "admin"))) and not (identity.email_verified or local_admin):
         raise HTTPException(403, detail={"code": "VERIFY_EMAIL", "message": "Verify your email address before signing in."})
+    recovery = getattr(http_request.state, "recovery_read_only", False)
+    if recovery and (user is None or user.firebase_uid is None):
+        raise HTTPException(
+            503,
+            detail={
+                "code": "RECOVERY_READ_ONLY",
+                "message": "New account links are paused during recovery.",
+            },
+            headers={"Retry-After": "60"},
+        )
     if user is None and is_admin_email:
         base_name = re.sub(r"[^a-zA-Z0-9._-]", "_", identity.email.split("@")[0])[:80] or "admin"
         candidate = base_name
@@ -285,7 +303,7 @@ def firebase_login(
         )
         db.add(user)
         db.flush()
-    elif user is not None and user.suspended_at is None and is_admin_email and user.role != "admin":
+    elif not recovery and user is not None and user.suspended_at is None and is_admin_email and user.role != "admin":
         user.role = "admin"
         db.flush()
 

@@ -5,7 +5,7 @@ export function BrandShowcase() {
   return (
     <section
       aria-label="DFMS Distributed Infrastructure"
-      className="relative flex min-h-[280px] flex-col justify-between overflow-hidden border-b border-white/[0.06] bg-[#04060c] px-6 py-8 sm:min-h-[340px] sm:px-10 sm:py-10 lg:min-h-screen lg:w-[58%] lg:border-r lg:border-b-0 lg:px-14 lg:py-12"
+      className="relative flex min-h-[280px] flex-col justify-between overflow-hidden border-b border-white/[0.06] bg-[#04060c] px-6 pt-16 pb-6 sm:px-10 lg:min-h-screen lg:w-[55%] lg:border-r lg:border-b-0 lg:px-14 lg:pt-20 lg:pb-12"
     >
       {/* Atmospheric background gradients */}
       <div

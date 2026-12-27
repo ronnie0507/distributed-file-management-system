@@ -1,6 +1,10 @@
 import hashlib
+import os
 from bisect import bisect_left
 from datetime import datetime, timedelta, timezone
+from math import ceil
+from statistics import linear_regression
+from typing import TypedDict
 from uuid import UUID
 
 from sqlalchemy import select
@@ -13,6 +17,16 @@ else:
 
 
 _NODE_STATUSES = {"healthy", "degraded", "unhealthy", "offline", "unknown"}
+_CAPACITY_HISTORY_LIMIT = 360
+_CAPACITY_HISTORY_WINDOW = timedelta(hours=24)
+_CAPACITY_MIN_SAMPLE_SPAN_SECONDS = 300
+
+
+class CapacityForecast(TypedDict):
+    usage_growth_bytes_per_day: float | None
+    estimated_seconds_to_full: int | None
+    capacity_sample_count: int
+    capacity_sampled_at: datetime | None
 
 
 class InsufficientHealthyNodesError(ValueError):
@@ -71,6 +85,13 @@ class ConsistentHashRing:
 
 
 class DistributionEngine:
+    def __init__(self, *, capacity_reserve_percent: int | None = None) -> None:
+        if capacity_reserve_percent is None:
+            capacity_reserve_percent = int(os.getenv("STORAGE_CAPACITY_RESERVE_PERCENT", "10"))
+        if not 0 <= capacity_reserve_percent < 100:
+            raise ValueError("STORAGE_CAPACITY_RESERVE_PERCENT must be between 0 and 99")
+        self._capacity_reserve_percent = capacity_reserve_percent
+
     def register_node(
         self,
         db: Session,
@@ -148,29 +169,87 @@ class DistributionEngine:
         healthy_after = datetime.now(timezone.utc) - timedelta(
             seconds=health_ttl_seconds
         )
-        candidates = list(
-            db.scalars(
-                select(StorageNode)
-                .where(
-                    StorageNode.status == "healthy",
-                    StorageNode.last_heartbeat_at >= healthy_after,
-                    StorageNode.node_id.not_in(excluded),
-                    (StorageNode.capacity_bytes.is_(None))
-                    | (
-                        (StorageNode.used_bytes < StorageNode.capacity_bytes)
-                        & (
-                            StorageNode.used_bytes + file_size_bytes
-                            <= StorageNode.capacity_bytes
-                        )
-                    ),
-                )
-                .order_by(StorageNode.node_id)
+        healthy_nodes = db.scalars(
+            select(StorageNode)
+            .where(
+                StorageNode.status == "healthy",
+                StorageNode.last_heartbeat_at >= healthy_after,
+                StorageNode.node_id.not_in(excluded),
             )
+            .order_by(StorageNode.node_id)
         )
+        candidates = [
+            node for node in healthy_nodes if self._has_capacity(node, file_size_bytes)
+        ]
         ring = ConsistentHashRing([node.node_id for node in candidates])
         target_ids = ring.select(str(file_id), replica_count)
         by_id = {node.node_id: node for node in candidates}
         return [by_id[node_id] for node_id in target_ids]
+
+    def capacity_forecast(
+        self,
+        db: Session,
+        node: StorageNode,
+        *,
+        now: datetime,
+        heartbeat_cutoff: datetime,
+    ) -> CapacityForecast:
+        history = db.execute(
+            select(NodeHealth.recorded_at, NodeHealth.status, NodeHealth.used_bytes)
+            .where(
+                NodeHealth.node_id == node.node_id,
+                NodeHealth.recorded_at >= now - _CAPACITY_HISTORY_WINDOW,
+                NodeHealth.recorded_at <= now,
+            )
+            .order_by(NodeHealth.recorded_at.desc(), NodeHealth.health_id.desc())
+            .limit(_CAPACITY_HISTORY_LIMIT)
+        )
+        observations: dict[datetime, int] = {}
+        for recorded_at, status, used_bytes in history:
+            if status in {"healthy", "degraded"} and used_bytes is not None and used_bytes >= 0:
+                sampled_at = (
+                    recorded_at.astimezone(timezone.utc)
+                    if recorded_at.tzinfo is not None
+                    else recorded_at.replace(tzinfo=timezone.utc)
+                )
+                observations.setdefault(sampled_at, used_bytes)
+
+        latest = next(iter(observations), None)
+        forecast: CapacityForecast = {
+            "usage_growth_bytes_per_day": None,
+            "estimated_seconds_to_full": None,
+            "capacity_sample_count": len(observations),
+            "capacity_sampled_at": latest,
+        }
+        if latest is None or latest < heartbeat_cutoff or node.status not in {"healthy", "degraded"}:
+            return forecast
+
+        latest_used = observations[latest]
+        capacity = node.capacity_bytes
+        if capacity is not None and latest_used >= capacity:
+            forecast["estimated_seconds_to_full"] = 0
+
+        oldest = min(observations)
+        if len(observations) < 3 or (latest - oldest).total_seconds() < _CAPACITY_MIN_SAMPLE_SPAN_SECONDS:
+            return forecast
+
+        elapsed = [(sampled_at - oldest).total_seconds() for sampled_at in observations]
+        usage = [used - latest_used for used in observations.values()]
+        slope = linear_regression(elapsed, usage).slope
+        forecast["usage_growth_bytes_per_day"] = round(slope * 86400, 2)
+        if capacity is not None and capacity > latest_used and slope > 0:
+            forecast["estimated_seconds_to_full"] = ceil((capacity - latest_used) / slope)
+        return forecast
+
+    def _has_capacity(self, node: StorageNode, file_size_bytes: int) -> bool:
+        capacity = node.capacity_bytes
+        if capacity is None:
+            return True
+        remaining = capacity - node.used_bytes
+        return (
+            remaining > 0
+            and (remaining - file_size_bytes) * 100 >= capacity * self._capacity_reserve_percent
+        )
 
 
 distribution_engine = DistributionEngine()

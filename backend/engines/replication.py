@@ -3,10 +3,12 @@ from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 from minio.error import S3Error
-from sqlalchemy import or_, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 from urllib3.exceptions import HTTPError
+
+from .audit import record_audit_event, record_integrity_failure
 
 if __package__ == "backend.engines":
     from ..database.models import (
@@ -23,7 +25,14 @@ if __package__ == "backend.engines":
         distribution_engine,
     )
     from .files import ChecksumMismatchError, FileEngine
-    from .outbox import outbox_engine
+    from .outbox import (
+        OUTBOX_STALE_AFTER_SECONDS,
+        PERIODIC_JOB_KEY_PREFIX,
+        current_dispatch_event,
+        due_job,
+        outbox_engine,
+        published_before,
+    )
     from .storage import StorageRegistry
 else:
     from database.models import (
@@ -40,7 +49,14 @@ else:
         distribution_engine,
     )
     from engines.files import ChecksumMismatchError, FileEngine
-    from engines.outbox import outbox_engine
+    from engines.outbox import (
+        OUTBOX_STALE_AFTER_SECONDS,
+        PERIODIC_JOB_KEY_PREFIX,
+        current_dispatch_event,
+        due_job,
+        outbox_engine,
+        published_before,
+    )
     from engines.storage import StorageRegistry
 
 
@@ -49,6 +65,10 @@ _HEARTBEAT_TTL_SECONDS = int(os.getenv("STORAGE_HEARTBEAT_TTL_SECONDS", "60"))
 _LEASE_SECONDS = int(os.getenv("REPLICATION_JOB_LEASE_SECONDS", "300"))
 _DEFAULT_MAX_ATTEMPTS = int(os.getenv("REPLICATION_MAX_ATTEMPTS", "5"))
 _FILE_LEASE_WAIT_MESSAGE = "Waiting for another background job on this file"
+_MAINTENANCE_BATCH_SIZE = int(os.getenv("MAINTENANCE_BATCH_SIZE", "16"))
+_MAINTENANCE_MAX_PENDING = int(os.getenv("MAINTENANCE_MAX_PENDING_PER_TYPE", "128"))
+_MAINTENANCE_SCHEDULER_LOCK = 0x44464D5350413401
+_ACTIVE_JOB_STATES = ("PENDING", "RETRY", "PROCESSING")
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -66,12 +86,18 @@ class ReplicationEngine:
         *,
         heartbeat_ttl_seconds: int = _HEARTBEAT_TTL_SECONDS,
         lease_seconds: int = _LEASE_SECONDS,
+        maintenance_batch_size: int = _MAINTENANCE_BATCH_SIZE,
+        maintenance_max_pending_per_type: int = _MAINTENANCE_MAX_PENDING,
     ) -> None:
         if heartbeat_ttl_seconds < 1 or lease_seconds < 1:
             raise ValueError("heartbeat TTL and job lease must be positive")
         self._distribution = distribution
         self._heartbeat_ttl_seconds = heartbeat_ttl_seconds
+        if not 1 <= maintenance_batch_size <= maintenance_max_pending_per_type:
+            raise ValueError("maintenance batch size must be between 1 and the pending limit")
         self._lease_seconds = lease_seconds
+        self._maintenance_batch_size = maintenance_batch_size
+        self._maintenance_max_pending = maintenance_max_pending_per_type
 
     def enqueue(
         self,
@@ -161,41 +187,84 @@ class ReplicationEngine:
         if reconcile_interval_seconds < 1 or integrity_interval_seconds < 1:
             raise ValueError("maintenance intervals must be positive")
         current_time = now or datetime.now(timezone.utc)
-        versions = db.execute(
-            select(FileMetadata, FileVersion)
-            .join(FileVersion, FileVersion.file_id == FileMetadata.file_id)
-            .where(FileMetadata.deleted_at.is_(None), FileMetadata.upload_state == "UPLOADED")
+        if db.get_bind().dialect.name == "postgresql" and not db.scalar(
+            select(func.pg_try_advisory_xact_lock(_MAINTENANCE_SCHEDULER_LOCK))
+        ):
+            return 0
+
+        scheduled = self._schedule_periodic_jobs(
+            db, "RECONCILE", current_time - timedelta(seconds=reconcile_interval_seconds)
         )
-        scheduled = 0
-        for file, version in versions:
-            reconcile_bucket = int(current_time.timestamp()) // reconcile_interval_seconds
-            integrity_bucket = int(current_time.timestamp()) // integrity_interval_seconds
-            self.enqueue(
-                db,
-                file_id=file.file_id,
-                version_id=version.version_id,
-                target_count=max(1, file.replication_factor),
-                idempotency_key=(
-                    f"file:{file.file_id}:version:{version.version_number}:"
-                    f"reconcile:{reconcile_bucket}"
-                ),
-                job_type="RECONCILE",
-                reopen_completed=False,
-            )
-            self.enqueue(
-                db,
-                file_id=file.file_id,
-                version_id=version.version_id,
-                target_count=1,
-                idempotency_key=(
-                    f"file:{file.file_id}:version:{version.version_number}:"
-                    f"verify:{integrity_bucket}"
-                ),
-                job_type="VERIFY",
-                reopen_completed=False,
-            )
-            scheduled += 2
+        scheduled += self._schedule_periodic_jobs(
+            db, "VERIFY", current_time - timedelta(seconds=integrity_interval_seconds)
+        )
         db.commit()
+        return scheduled
+
+    def _schedule_periodic_jobs(self, db: Session, job_type: str, due_before: datetime) -> int:
+        active_jobs = select(ReplicationJob.job_id).where(
+            ReplicationJob.job_type == job_type,
+            ReplicationJob.status.in_(_ACTIVE_JOB_STATES),
+        )
+        active_count = db.scalar(
+            select(func.count()).select_from(active_jobs.limit(self._maintenance_max_pending).subquery())
+        ) or 0
+        limit = min(self._maintenance_batch_size, self._maintenance_max_pending - active_count)
+        if limit <= 0:
+            return 0
+
+        periodic = aliased(ReplicationJob)
+        # Legacy time-bucket jobs may still be draining after an upgrade.
+        already_active = active_jobs.where(ReplicationJob.version_id == FileVersion.version_id).exists()
+        candidates = (
+            select(FileVersion.version_id, FileMetadata.file_id, FileMetadata.replication_factor)
+            .select_from(FileVersion)
+            .join(FileMetadata, FileMetadata.file_id == FileVersion.file_id)
+            .outerjoin(
+                periodic,
+                and_(
+                    periodic.version_id == FileVersion.version_id,
+                    periodic.job_type == job_type,
+                    periodic.idempotency_key.startswith(PERIODIC_JOB_KEY_PREFIX),
+                ),
+            )
+            .where(
+                FileMetadata.deleted_at.is_(None),
+                FileMetadata.upload_state == "UPLOADED",
+                ~already_active,
+                or_(
+                    periodic.job_id.is_(None),
+                    and_(periodic.status == "COMPLETED", periodic.updated_at <= due_before),
+                ),
+            )
+            .order_by(func.coalesce(periodic.updated_at, FileVersion.created_at), FileVersion.version_id)
+            .limit(limit)
+        )
+        if job_type == "VERIFY":
+            candidates = candidates.where(
+                select(FileReplica.replica_id).where(
+                    FileReplica.version_id == FileVersion.version_id,
+                    FileReplica.status == "VERIFIED",
+                ).exists()
+            )
+        scheduled = 0
+        for version_id, file_id, replication_factor in db.execute(candidates).all():
+            job = self.enqueue(
+                db,
+                file_id=file_id,
+                version_id=version_id,
+                target_count=1 if job_type == "VERIFY" else replication_factor,
+                idempotency_key=f"{PERIODIC_JOB_KEY_PREFIX}{job_type.lower()}:{version_id}",
+                job_type=job_type,
+            )
+            # The new dispatch has its own outbox row. Completed deliveries
+            # from older runs no longer participate in recovery.
+            db.execute(delete(OutboxEvent).where(
+                OutboxEvent.job_id == job.job_id,
+                OutboxEvent.status.in_(("PENDING", "PUBLISHED")),
+                OutboxEvent.event_key != f"job:{job.job_id}:dispatch:{job.dispatch_generation}",
+            ))
+            scheduled += 1
         return scheduled
 
     def retry_dead_job(self, db: Session, *, job_id: UUID) -> ReplicationJob | None:
@@ -252,12 +321,35 @@ class ReplicationEngine:
             if job.status not in {"DEAD", "RETRY"}:
                 return None
 
+    def claim_stale_periodic_job(
+        self, db: Session, *, now: datetime | None = None
+    ) -> tuple[UUID, UUID] | None:
+        """Recover confirmed periodic work from PostgreSQL without duplicating its delivery."""
+        current_time = now or datetime.now(timezone.utc)
+        job = db.scalar(
+            select(ReplicationJob)
+            .join(OutboxEvent, current_dispatch_event())
+            .where(
+                due_job(current_time),
+                ReplicationJob.idempotency_key.startswith(PERIODIC_JOB_KEY_PREFIX),
+                published_before(current_time - timedelta(seconds=OUTBOX_STALE_AFTER_SECONDS)),
+            )
+            .order_by(OutboxEvent.published_at, ReplicationJob.job_id)
+            .limit(1)
+            .with_for_update(of=ReplicationJob, skip_locked=True)
+        )
+        if job is None:
+            return None
+        token = self._claim_locked_job(db, job=job, now=current_time)
+        return (job.job_id, token) if token is not None else None
+
     def claim_job(
         self,
         db: Session,
         *,
         job_id: UUID,
         now: datetime | None = None,
+        dispatch_event_key: str | None = None,
     ) -> UUID | None:
         current_time = now or datetime.now(timezone.utc)
         job = db.scalar(
@@ -266,6 +358,12 @@ class ReplicationEngine:
             .with_for_update(skip_locked=True)
         )
         if job is None:
+            return None
+        if (
+            dispatch_event_key is not None
+            and job.idempotency_key.startswith(PERIODIC_JOB_KEY_PREFIX)
+            and dispatch_event_key != f"job:{job_id}:dispatch:{job.dispatch_generation}"
+        ):
             return None
         locked_until = (
             _as_utc(job.locked_until)
@@ -322,16 +420,32 @@ class ReplicationEngine:
             if file.work_locked_until is not None
             else None
         )
+        wait_until = None
         if (
             file.work_lock_token is not None
             and work_locked_until is not None
             and work_locked_until > now
         ):
+            wait_until = work_locked_until
+            job.last_error = _FILE_LEASE_WAIT_MESSAGE
+        elif (
+            job.job_type == "REPLICATE"
+            and job.status in {"PENDING", "RETRY"}
+            and file.deleted_at is None
+            and not db.scalar(select(select(StorageNode.node_id).where(
+                StorageNode.status == "healthy",
+                StorageNode.last_heartbeat_at >= now - timedelta(seconds=self._heartbeat_ttl_seconds),
+            ).exists()))
+        ):
+            # Dispatch and the first leader heartbeat race on cold starts. Do not
+            # spend a copy attempt or hold a file lease while all storage is down.
+            wait_until = now + timedelta(seconds=30 + job.job_id.int % 11)
+            job.last_error = "Waiting for a fresh healthy storage heartbeat"
+        if wait_until is not None:
             job.status = "RETRY"
             job.locked_until = None
             job.lock_token = None
-            job.available_at = work_locked_until
-            job.last_error = _FILE_LEASE_WAIT_MESSAGE
+            job.available_at = wait_until
             job.dispatch_generation += 1
             outbox_engine.enqueue_job(
                 db,
@@ -507,8 +621,11 @@ class ReplicationEngine:
                 db.flush()
             if replica.status == "VERIFIED":
                 continue
-            replica.status = "COPYING"
-            replica.error_message = None
+            # A failed or interrupted repair must leave the suspect object isolated.
+            quarantine = replica.status in {"CORRUPT", "MISSING"}
+            if not quarantine:
+                replica.status = "COPYING"
+                replica.error_message = None
             self._assert_job_lease(db, job_id=job_id, lock_token=lock_token)
             db.commit()
 
@@ -532,11 +649,16 @@ class ReplicationEngine:
                     source_spool = source_engine.open_verified_content(
                         candidate.object_key,
                         version.checksum,
+                        expected_size=version.file_size,
                     )
                     break
                 except ChecksumMismatchError as exc:
                     candidate.status = "CORRUPT"
                     candidate.error_message = str(exc)
+                    record_integrity_failure(
+                        db, candidate, source="replication", job_id=job_id,
+                        expected_checksum=version.checksum,
+                    )
                     self._assert_job_lease(
                         db,
                         job_id=job_id,
@@ -554,7 +676,8 @@ class ReplicationEngine:
             if source_spool is None:
                 message = "; ".join(source_failures) or "No verified source is available"
                 failures.append(message)
-                replica.status = "FAILED"
+                if not quarantine:
+                    replica.status = "FAILED"
                 replica.error_message = message
                 self._assert_job_lease(db, job_id=job_id, lock_token=lock_token)
                 db.commit()
@@ -573,11 +696,26 @@ class ReplicationEngine:
                     file_id=file.file_id,
                     version_number=version.version_number,
                     source=target_spool,
+                    expected_checksum=version.checksum,
+                    destination_key=(
+                        f"files/{file.file_id}/repairs/{version.version_id}/{replica.replica_id}/{lock_token}"
+                        if quarantine else None
+                    ),
                     content_type=file.mime_type,
                 )
                 if target_content.checksum != version.checksum:
                     raise ChecksumMismatchError(
                         "Copied content does not match the file version checksum"
+                    )
+                if quarantine:
+                    record_audit_event(
+                        db, action="replica_repaired", resource_type="file", resource_id=file.file_id,
+                        details={
+                            "job_id": str(job_id), "version_id": str(version.version_id),
+                            "node_id": str(target.node_id), "replica_id": str(replica.replica_id),
+                            "previous_status": replica.status, "previous_object_key": replica.object_key,
+                            "replacement_object_key": target_content.object_key,
+                        },
                     )
                 replica.object_key = target_content.object_key
                 replica.checksum = target_content.checksum
@@ -587,7 +725,8 @@ class ReplicationEngine:
                 self._assert_job_lease(db, job_id=job_id, lock_token=lock_token)
                 db.commit()
             except (*_RETRYABLE_STORAGE_ERRORS, ChecksumMismatchError, ValueError) as exc:
-                replica.status = "FAILED"
+                if not quarantine:
+                    replica.status = "FAILED"
                 replica.error_message = str(exc)[:2000]
                 failures.append(f"Node {target.node_name} copy failed: {exc}")
                 self._assert_job_lease(db, job_id=job_id, lock_token=lock_token)
@@ -720,6 +859,7 @@ class ReplicationEngine:
                 verified = file_engine.verify_content(
                     replica.object_key,
                     version.checksum,
+                    expected_size=version.file_size,
                 )
             except S3Error as exc:
                 if exc.code not in {"NoSuchKey", "NoSuchObject"}:
@@ -736,7 +876,12 @@ class ReplicationEngine:
                 )
                 continue
             if not verified:
-                replica.status = "CORRUPT"
+                record_integrity_failure(
+                    db, replica, source="verification", job_id=job_id,
+                    expected_checksum=version.checksum,
+                    reason="missing" if replica.error_message == "Object missing from storage" else "content_mismatch",
+                )
+                replica.status = "MISSING" if replica.error_message == "Object missing from storage" else "CORRUPT"
                 replica.error_message = (
                     replica.error_message or "Object checksum verification failed"
                 )

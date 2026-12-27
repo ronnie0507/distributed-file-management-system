@@ -8,13 +8,13 @@ from sqlalchemy.orm import Session
 
 if __package__ == "backend.api":
     from ..database.models import User
-    from ..database.session import get_db
+    from ..database.session import bind_actor, get_db
     from ..engines.access import access_engine
     from ..engines.files import FileEngine, create_file_engine
     from ..engines.storage import StorageRegistry, create_storage_registry
 else:
     from database.models import User
-    from database.session import get_db
+    from database.session import bind_actor, get_db
     from engines.access import access_engine
     from engines.files import FileEngine, create_file_engine
     from engines.storage import StorageRegistry, create_storage_registry
@@ -72,6 +72,7 @@ def get_current_user(
                 "message": "The access token no longer maps to an active user.",
             },
         )
+    bind_actor(db, user.user_id, claims.session_id)
     return user
 
 

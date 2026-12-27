@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+
+source=$1
+name=$2
+case "$name" in
+    ''|.*|*[!a-zA-Z0-9.]*) echo 'Invalid archive member name' >&2; exit 1 ;;
+esac
+archive=/pitr/wal
+destination="$archive/$name"
+
+temporary=$(mktemp "$archive/.wal-copy.XXXXXXXX")
+trap 'rm -f -- "$temporary"' EXIT
+trap 'exit 1' HUP INT TERM
+cp -- "$source" "$temporary"
+sync "$temporary"
+
+# PostgreSQL can retry a completed segment. Accept identical bytes only.
+if ! ln -T -- "$temporary" "$destination" 2>/dev/null && ! cmp -s -- "$temporary" "$destination"; then
+    printf 'Could not publish WAL archive member %s\n' "$name" >&2
+    exit 1
+fi
+sync -f "$archive"

@@ -1,5 +1,5 @@
 from collections.abc import Generator
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from typing import BinaryIO
 from uuid import UUID
@@ -10,9 +10,12 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from backend.api.rate_limit import RateDecision
 from backend.database.base import Base
 from backend.database.models import (
     AuditLog,
+    FileMetadata,
+    FileMetadata,
     FileReplica,
     FileVersion,
     OutboxEvent,
@@ -31,8 +34,8 @@ from backend.main import app
 
 
 class AllowAllRateLimiter:
-    async def allow(self, _key: str, *, limit: int, window_seconds: int) -> bool:
-        return True
+    async def admit(self, _policy, *, client_ip, user_id) -> RateDecision:
+        return RateDecision()
 
     async def aclose(self) -> None:
         return None
@@ -286,6 +289,38 @@ def test_authenticated_upload_persists_metadata_and_minio_content(api_client) ->
     assert sum(len(store.objects) for store in object_stores.values()) == 1
 
 
+@pytest.mark.parametrize("role", ["viewer", "admin"])
+def test_file_search_and_mime_prefix_treat_filter_text_literally(api_client, role) -> None:
+    client, headers, session_factory, _ = api_client
+    literal_name = r"SELECT 'draft' FROM notes 80%_done\final.txt"
+    with session_factory() as db:
+        owner = db.scalar(select(User).where(User.username == "api-user"))
+        owner.role = role
+        seeded_file = db.scalar(select(FileMetadata).where(FileMetadata.owner_id == owner.user_id))
+        seeded_file.filename = literal_name
+        seeded_file.mime_type = "text/x_%draft"
+        distractor = metadata_engine.register_file(
+            db, owner_id=owner.user_id, filename="SELECT draft FROM notes 80XXdone-final.txt",
+            checksum="c" * 64, file_size=4,
+        )
+        distractor.mime_type = "text/xZZdraft"
+        db.commit()
+
+    for params in (
+        {"q": "%"}, {"q": "_"}, {"q": "\\"},
+        {"q": "select 'draft' from notes"}, {"mime_prefix": "TEXT/X_%"},
+    ):
+        response = client.get("/api/files", headers=headers, params=params)
+        assert response.status_code == 200
+        assert response.json()["total"] == 1
+        assert [item["filename"] for item in response.json()["items"]] == [literal_name]
+
+    unmatched = client.get("/api/files", headers=headers, params={"q": "SELECT 'missing' FROM notes"})
+    assert unmatched.status_code == 200
+    assert unmatched.json()["total"] == 0
+    assert unmatched.json()["items"] == []
+
+
 def test_upload_rejects_traversal_filename(api_client) -> None:
     client, headers, _, object_stores = api_client
 
@@ -352,6 +387,77 @@ def test_download_uses_another_verified_replica_after_checksum_failure(
         assert db.get(FileReplica, primary_replica.replica_id).status == "CORRUPT"
 
 
+def test_recovery_download_verifies_stale_replicas_without_mutating_health(
+    api_client, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, headers, test_session, object_stores = api_client
+    content = b"verified content"
+    uploaded = client.post(
+        "/api/files/upload", files={"file": ("recovery.txt", content, "text/plain")}, headers=headers,
+    )
+    assert uploaded.status_code == 201
+    file_id = UUID(uploaded.json()["file_id"])
+    now = datetime.now(timezone.utc)
+    stale_at = now - timedelta(hours=1)
+    with test_session() as db:
+        primary = db.scalar(select(FileReplica).where(FileReplica.file_id == file_id))
+        nodes = list(db.scalars(select(StorageNode).order_by(StorageNode.node_name)))
+        other_nodes = [node for node in nodes if node.node_id != primary.node_id]
+        for index, node in enumerate(other_nodes, start=1):
+            db.add(FileReplica(
+                file_id=file_id, version_id=primary.version_id, node_id=node.node_id,
+                object_key=primary.object_key, checksum=primary.checksum, status="VERIFIED",
+                checksum_verified_at=now + timedelta(seconds=index),
+            ))
+        for node in nodes:
+            node.last_heartbeat_at = stale_at
+        object_key = f"distributed-files/{primary.object_key}"
+        primary_store = object_stores[db.get(StorageNode, primary.node_id).node_name]
+        readable_store = object_stores[other_nodes[1].node_name]
+        primary_store.objects[object_key] = b"x" * len(content)
+        readable_store.objects[object_key] = content
+        unavailable_store = object_stores[other_nodes[0].node_name]
+        db.commit()
+
+    def unavailable(**_kwargs):
+        raise OSError("simulated storage outage")
+
+    monkeypatch.setattr(unavailable_store, "get_object", unavailable)
+    monkeypatch.setenv("DFMS_RECOVERY_MODE", "read-only")
+    monkeypatch.setattr(app, "middleware_stack", None)
+
+    url = f"/api/files/{file_id}/download"
+    download = client.get(url, headers={**headers, "Range": "bytes=-7"})
+    assert download.status_code == 206
+    assert download.content == b"content"
+    readable_store.objects[object_key] = content + b"x"
+    blocked = client.get(url, headers={**headers, "Range": "bytes=0-2"})
+    assert blocked.status_code == 503
+    assert blocked.json()["error"]["code"] == "FILE_UNAVAILABLE"
+
+    with test_session() as db:
+        replicas = list(db.scalars(select(FileReplica).where(FileReplica.file_id == file_id)))
+        assert all(replica.status == "VERIFIED" and replica.error_message is None for replica in replicas)
+        live_nodes = list(db.scalars(select(StorageNode)))
+        assert all(
+            node.status == "healthy" and
+            node.last_heartbeat_at.replace(tzinfo=None) == stale_at.replace(tzinfo=None)
+            for node in live_nodes
+        )
+        assert db.get(FileMetadata, file_id).availability_state == uploaded.json()["availability_state"]
+        failures = db.query(AuditLog).filter_by(
+            action="replica_integrity_failed", resource_id=file_id,
+        ).all()
+        assert all(f.actor_user_id is None and f.details["source"] == "recovery_download" for f in failures)
+        blocked_nodes = [f.details["node_id"] for f in failures
+                         if f.details["request_id"] == blocked.headers["X-Request-ID"]]
+        assert sorted(blocked_nodes) == sorted([str(primary.node_id), str(other_nodes[1].node_id)])
+        audits = list(db.scalars(select(AuditLog).where(
+            AuditLog.resource_id == file_id, AuditLog.action == "file_download_started",
+        )))
+        assert len(audits) == 1
+
+
 def test_invalid_credentials_do_not_issue_a_token(api_client) -> None:
     client, _, _, _ = api_client
     response = client.post(
@@ -386,8 +492,8 @@ def test_rate_limit_has_request_id_and_security_headers(api_client) -> None:
     client, _, _, _ = api_client
 
     class DenyRateLimiter:
-        async def allow(self, _key: str, *, limit: int, window_seconds: int) -> bool:
-            return False
+        async def admit(self, _policy, *, client_ip, user_id) -> RateDecision:
+            return RateDecision(retry_after=60)
 
         async def aclose(self) -> None:
             return None

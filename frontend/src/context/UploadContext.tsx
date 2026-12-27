@@ -10,7 +10,7 @@ import {
 } from "react";
 import { useAuth } from "./AuthContext";
 import { useToast } from "./ToastContext";
-import { cancelUpload, uploadFileWithProgress } from "../lib/api";
+import { ApiError, cancelUpload, uploadFileWithProgress } from "../lib/api";
 
 export const MAX_UPLOAD_BYTES = 1024 * 1024 * 1024;
 
@@ -37,6 +37,26 @@ interface UploadContextValue {
 }
 
 const UploadContext = createContext<UploadContextValue | null>(null);
+
+async function waitForUploadRetry(error: unknown, signal: AbortSignal) {
+  if (!(error instanceof ApiError) || (error.status !== 429 && error.status !== 503)) {
+    throw error;
+  }
+  const delay = error.retryAfterSeconds ?? 1;
+  if (delay > 15) throw error;
+  signal.throwIfAborted();
+  await new Promise<void>((resolve, reject) => {
+    const cancel = () => {
+      window.clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener("abort", cancel);
+      resolve();
+    }, delay * 1000 + Math.random() * 400);
+    signal.addEventListener("abort", cancel, { once: true });
+  });
+}
 
 export function UploadProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();
@@ -96,17 +116,23 @@ function AccountUploads({ children }: { children: ReactNode }) {
       const controller = new AbortController();
       controllersRef.current.set(taskId, controller);
 
+      const transfer = () => uploadFileWithProgress(accessToken, file, taskId, {
+        folderId,
+        versionTarget,
+        signal: controller.signal,
+        onProgress: (percent) => {
+          setTasks((prev) =>
+            prev.map((t) => (t.id === taskId ? { ...t, progress: Math.max(t.progress, percent) } : t)),
+          );
+        },
+      });
       try {
-        await uploadFileWithProgress(accessToken, file, taskId, {
-          folderId,
-          versionTarget,
-          signal: controller.signal,
-          onProgress: (percent) => {
-            setTasks((prev) =>
-              prev.map((t) => (t.id === taskId ? { ...t, progress: percent } : t)),
-            );
-          },
-        });
+        try {
+          await transfer();
+        } catch (error) {
+          await waitForUploadRetry(error, controller.signal);
+          await transfer();
+        }
         setTasks((prev) =>
           prev.map((t) =>
             t.id === taskId ? { ...t, progress: 100, status: "completed" } : t,

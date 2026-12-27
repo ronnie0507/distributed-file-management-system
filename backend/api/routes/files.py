@@ -1,4 +1,7 @@
 from datetime import datetime, timedelta, timezone
+import hashlib
+import json
+import logging
 import os
 import re
 from typing import Literal
@@ -11,6 +14,7 @@ from fastapi import (
     Depends,
     File,
     Form,
+    Header,
     HTTPException,
     Query,
     Request,
@@ -22,6 +26,8 @@ from fastapi.responses import StreamingResponse
 from minio.error import S3Error
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 from sqlalchemy import func, or_, select
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -32,6 +38,7 @@ if __package__ == "backend.api.routes":
         FileReplica,
         FileVersion,
         Folder,
+        LegacyUploadRequest,
         Permission,
         StorageNode,
         User,
@@ -39,7 +46,7 @@ if __package__ == "backend.api.routes":
     )
     from ...database.session import get_db
     from ...engines.access import access_engine
-    from ...engines.audit import record_audit_event
+    from ...engines.audit import record_audit_event, record_integrity_failure
     from ...engines.distribution import (
         InsufficientHealthyNodesError,
         distribution_engine,
@@ -61,6 +68,7 @@ else:
         FileReplica,
         FileVersion,
         Folder,
+        LegacyUploadRequest,
         Permission,
         StorageNode,
         User,
@@ -68,7 +76,7 @@ else:
     )
     from database.session import get_db
     from engines.access import access_engine
-    from engines.audit import record_audit_event
+    from engines.audit import record_audit_event, record_integrity_failure
     from engines.distribution import InsufficientHealthyNodesError, distribution_engine
     from engines.files import ChecksumMismatchError, FileEngine, FileTooLargeError
     from engines.files import MAX_FILE_SIZE_BYTES, StoredContent
@@ -163,6 +171,62 @@ def publish_version(
     )
 
 
+def _legacy_upload_checksum(file: UploadFile) -> str:
+    digest = hashlib.sha256()
+    size = 0
+    while chunk := file.file.read(1024 * 1024):
+        size += len(chunk)
+        if size > MAX_FILE_SIZE_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail={"code": "FILE_TOO_LARGE", "message": f"File exceeds the {MAX_FILE_SIZE_BYTES}-byte limit."},
+            )
+        digest.update(chunk)
+    if size == 0:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "INVALID_FILE", "message": "file content must not be empty"},
+        )
+    file.file.seek(0)
+    return digest.hexdigest()
+
+
+def _claim_legacy_upload(
+    db: Session, actor_id: UUID, key_digest: str, request_digest: str, candidate_id: UUID,
+) -> FileSummary | None:
+    insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else postgresql_insert
+    claim = insert(LegacyUploadRequest).values(
+        actor_id=actor_id, key_digest=key_digest, request_digest=request_digest, file_id=candidate_id,
+    ).on_conflict_do_nothing(
+        index_elements=[LegacyUploadRequest.actor_id, LegacyUploadRequest.key_digest],
+    ).returning(LegacyUploadRequest.file_id)
+    if db.scalar(claim) is not None:
+        return None
+
+    previous = db.get(LegacyUploadRequest, (actor_id, key_digest))
+    if previous is None:
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "UPLOAD_COMMIT_UNKNOWN", "message": "Retry with the same Idempotency-Key."},
+            headers={"Retry-After": "1"},
+        )
+    if previous.request_digest != request_digest:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "IDEMPOTENCY_CONFLICT",
+                "message": "This Idempotency-Key was already used for a different upload.",
+            },
+        )
+    file = db.get(FileMetadata, previous.file_id) if previous.file_id is not None else None
+    if file is None or file.owner_id != actor_id or file.deleted_at is not None or file.purged_at is not None:
+        raise HTTPException(
+            status_code=410,
+            detail={"code": "UPLOAD_FILE_GONE", "message": "The file created by this upload is no longer available."},
+        )
+    return FileSummary.model_validate(file)
+
+
 @router.post("/upload", status_code=status.HTTP_201_CREATED)
 def upload_file(
     request: Request,
@@ -171,6 +235,9 @@ def upload_file(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     storage: StorageRegistry = Depends(get_storage_registry),
+    idempotency_key: str | None = Header(
+        default=None, alias="Idempotency-Key", description="Reuse this key when retrying the same upload.",
+    ),
 ) -> FileSummary:
     file_id = uuid4()
     try:
@@ -180,6 +247,42 @@ def upload_file(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail={"code": "INVALID_FILENAME", "message": str(exc)},
         ) from exc
+
+    if file.size is not None and file.size > MAX_FILE_SIZE_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail={
+                "code": "FILE_TOO_LARGE",
+                "message": f"File exceeds the {MAX_FILE_SIZE_BYTES}-byte limit",
+            },
+        )
+
+    resolved_content_type = (file.content_type or "application/octet-stream").split(";")[0].strip()
+    if len(resolved_content_type) > 255 or not re.fullmatch(r"[a-zA-Z0-9!#$&^_.+-]+/[a-zA-Z0-9!#$&^_.+-]+", resolved_content_type):
+        resolved_content_type = "application/octet-stream"
+    content_checksum = None
+    if idempotency_key is not None:
+        if not re.fullmatch(r"[\x21-\x7e]{1,128}", idempotency_key):
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "INVALID_IDEMPOTENCY_KEY",
+                    "message": "Idempotency-Key must have 1 to 128 visible ASCII characters.",
+                },
+            )
+        try:
+            content_checksum = _legacy_upload_checksum(file)
+        except OSError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "UPLOAD_UNAVAILABLE", "message": "The uploaded content could not be read."},
+            ) from exc
+        key_digest = hashlib.sha256(idempotency_key.encode("ascii")).hexdigest()
+        fingerprint = json.dumps([filename, str(folder_id) if folder_id else None, resolved_content_type, content_checksum])
+        request_digest = hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()
+        replay = _claim_legacy_upload(db, current_user.user_id, key_digest, request_digest, file_id)
+        if replay is not None:
+            return replay
 
     if folder_id is not None:
         folder = db.scalar(
@@ -195,14 +298,6 @@ def upload_file(
                 detail={"code": "FOLDER_NOT_FOUND", "message": "Destination folder not found."},
             )
 
-    if file.size is not None and file.size > MAX_FILE_SIZE_BYTES:
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail={
-                "code": "FILE_TOO_LARGE",
-                "message": f"File exceeds the {MAX_FILE_SIZE_BYTES}-byte limit",
-            },
-        )
     try:
         targets = distribution_engine.select_targets(
             db,
@@ -230,9 +325,6 @@ def upload_file(
             },
         ) from exc
 
-    resolved_content_type = (file.content_type or "application/octet-stream").split(";")[0].strip()
-    if len(resolved_content_type) > 255 or not re.fullmatch(r"[a-zA-Z0-9!#$&^_.+-]+/[a-zA-Z0-9!#$&^_.+-]+", resolved_content_type):
-        resolved_content_type = "application/octet-stream"
     try:
         file_engine = FileEngine(
             primary_config.object_store,
@@ -243,6 +335,7 @@ def upload_file(
             version_number=1,
             source=file.file,
             content_type=resolved_content_type,
+            expected_checksum=content_checksum,
         )
     except FileTooLargeError as exc:
         raise HTTPException(
@@ -262,7 +355,7 @@ def upload_file(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail={"code": "INVALID_FILE", "message": str(exc)},
         ) from exc
-    except (HTTPError, S3Error) as exc:
+    except (HTTPError, S3Error, OSError) as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={
@@ -298,22 +391,37 @@ def upload_file(
         if version is None:
             raise RuntimeError("The initial file version was not persisted")
         publish_version(db, request, current_user, record, version, targets[0].node_id, stored)
-        db.commit()
+        db.flush()
     except SQLAlchemyError as database_error:
         db.rollback()
         try:
             file_engine.delete_content(stored.object_key)
-        except (HTTPError, S3Error) as cleanup_error:
-            raise ExceptionGroup(
-                "Metadata commit failed and uploaded object cleanup also failed",
-                [database_error, cleanup_error],
-            ) from database_error
+        except (HTTPError, S3Error, OSError):
+            logging.getLogger(__name__).warning("Upload object cleanup failed for file %s", file_id)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={
                 "code": "METADATA_UNAVAILABLE",
                 "message": "File metadata could not be committed.",
             },
+        ) from database_error
+    try:
+        db.commit()
+    except SQLAlchemyError as database_error:
+        # A lost commit response can leave committed metadata referencing the object.
+        logging.getLogger(__name__).warning("Upload commit outcome unknown for file %s", file_id)
+        retry_message = (
+            "The upload could not be confirmed. Retry with the same Idempotency-Key."
+            if idempotency_key is not None
+            else "The upload could not be confirmed. Check your files before retrying."
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "UPLOAD_COMMIT_UNKNOWN",
+                "message": retry_message,
+            },
+            headers={"Retry-After": "1"} if idempotency_key is not None else None,
         ) from database_error
     return FileSummary.model_validate(record)
 
@@ -364,7 +472,7 @@ def list_files(
     if created_before:
         filters.append(FileMetadata.created_at < created_before)
     if mime_prefix:
-        filters.append(FileMetadata.mime_type.ilike(f"{mime_prefix.strip()}%"))
+        filters.append(FileMetadata.mime_type.istartswith(mime_prefix.strip(), autoescape=True))
 
     if current_user.role == "admin":
         if owner_id is not None:
@@ -381,11 +489,10 @@ def list_files(
             .where(*filters)
         )
         if search_term:
-            pattern = f"%{search_term}%"
             search_filter = or_(
-                FileMetadata.filename.ilike(pattern),
-                User.email.ilike(pattern),
-                User.username.ilike(pattern),
+                FileMetadata.filename.icontains(search_term, autoescape=True),
+                User.email.icontains(search_term, autoescape=True),
+                User.username.icontains(search_term, autoescape=True),
             )
             stmt = stmt.where(search_filter)
             count_stmt = count_stmt.where(search_filter)
@@ -417,7 +524,7 @@ def list_files(
 
     filters.append(FileMetadata.owner_id == current_user.user_id)
     if search_term:
-        filters.append(FileMetadata.filename.ilike(f"%{search_term}%"))
+        filters.append(FileMetadata.filename.icontains(search_term, autoescape=True))
 
     total = int(
         db.scalar(select(func.count()).select_from(FileMetadata).where(*filters)) or 0
@@ -1128,31 +1235,38 @@ def download_file(
             },
         )
     byte_range = parse_range(request.headers.get("range"), version.file_size)
-    heartbeat_cutoff = datetime.now(timezone.utc) - timedelta(
-        seconds=int(os.getenv("STORAGE_HEARTBEAT_TTL_SECONDS", "60"))
+    recovery_read_only = getattr(request.state, "recovery_read_only", False)
+    may_update_health = not recovery_read_only and (
+        current_user.role == "admin" or current_user.user_id == file.owner_id
     )
-    replicas = list(
-        db.scalars(
-            select(FileReplica)
-            .join(StorageNode, StorageNode.node_id == FileReplica.node_id)
-            .where(
-                FileReplica.version_id == version.version_id,
-                FileReplica.status == "VERIFIED",
-                StorageNode.status == "healthy",
-                StorageNode.last_heartbeat_at >= heartbeat_cutoff,
-            )
-            .order_by(FileReplica.checksum_verified_at, StorageNode.node_name)
+    replica_query = (
+        select(FileReplica)
+        .join(StorageNode, StorageNode.node_id == FileReplica.node_id)
+        .where(
+            FileReplica.version_id == version.version_id,
+            FileReplica.status == "VERIFIED",
+            StorageNode.status == "healthy",
+            StorageNode.last_heartbeat_at.is_not(None),
         )
+        .order_by(FileReplica.checksum_verified_at, StorageNode.node_name)
     )
+    if not recovery_read_only:
+        heartbeat_cutoff = datetime.now(timezone.utc) - timedelta(
+            seconds=int(os.getenv("STORAGE_HEARTBEAT_TTL_SECONDS", "60"))
+        )
+        replica_query = replica_query.where(StorageNode.last_heartbeat_at >= heartbeat_cutoff)
     verified_content = None
     storage_failures: list[Exception] = []
-    for replica in replicas:
+    for replica in list(db.scalars(replica_query)):
         node = db.get(StorageNode, replica.node_id)
         if node is None:
             continue
         try:
             configured = storage.for_node(node)
         except ValueError as exc:
+            if recovery_read_only:
+                storage_failures.append(exc)
+                continue
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail={
@@ -1168,29 +1282,38 @@ def download_file(
             verified_content = file_engine.open_verified_content(
                 replica.object_key,
                 version.checksum,
+                expected_size=version.file_size,
             )
             break
         except ChecksumMismatchError as exc:
-            replica.status = "CORRUPT"
-            replica.error_message = str(exc)
             storage_failures.append(exc)
-            replication_engine.refresh_availability(db, file=file)
+            record_integrity_failure(
+                db, replica, source="recovery_download" if recovery_read_only else "download",
+                expected_checksum=version.checksum,
+                request_id=getattr(request.state, "request_id", None),
+            )
+            if may_update_health:
+                replica.status = "CORRUPT"
+                replica.error_message = str(exc)
+                replication_engine.refresh_availability(db, file=file)
             db.commit()
         except (HTTPError, S3Error, OSError) as exc:
-            distribution_engine.record_heartbeat(
-                db,
-                node_id=node.node_id,
-                status="offline",
-                latency_ms=None,
-                used_bytes=None,
-            )
             storage_failures.append(exc)
-            replication_engine.refresh_availability(db, file=file)
-            db.commit()
+            if may_update_health:
+                distribution_engine.record_heartbeat(
+                    db,
+                    node_id=node.node_id,
+                    status="offline",
+                    latency_ms=None,
+                    used_bytes=None,
+                )
+                replication_engine.refresh_availability(db, file=file)
+                db.commit()
 
     if verified_content is None:
-        replication_engine.refresh_availability(db, file=file)
-        db.commit()
+        if may_update_health:
+            replication_engine.refresh_availability(db, file=file)
+            db.commit()
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={
@@ -1300,7 +1423,9 @@ def restore_version(
         try:
             config = storage.for_node(db.get(StorageNode, replica.node_id))
             engine = FileEngine(config.object_store, bucket=config.bucket, max_file_size_bytes=source.file_size)
-            with engine.open_verified_content(replica.object_key, source.checksum) as content:
+            with engine.open_verified_content(
+                replica.object_key, source.checksum, expected_size=source.file_size,
+            ) as content:
                 restored = engine.store_content(
                     file_id=file_id, version_number=version.version_number, source=content,
                     content_type=file.mime_type, expected_checksum=source.checksum,

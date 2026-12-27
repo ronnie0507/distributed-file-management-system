@@ -24,7 +24,9 @@ else:
     from engines.replication import replication_engine
 
 
-router = APIRouter(prefix="/api/nodes", tags=["nodes"])
+router = APIRouter(
+    prefix="/api/nodes", tags=["nodes"], dependencies=[Depends(require_admin)],
+)
 
 
 class RegisterNodeRequest(BaseModel):
@@ -45,8 +47,9 @@ def node_health(
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> dict:
-    nodes = db.scalars(select(StorageNode).order_by(StorageNode.node_name))
-    heartbeat_cutoff = datetime.now(timezone.utc) - timedelta(
+    nodes = list(db.scalars(select(StorageNode).order_by(StorageNode.node_name)))
+    now = datetime.now(timezone.utc)
+    heartbeat_cutoff = now - timedelta(
         seconds=int(os.getenv("STORAGE_HEARTBEAT_TTL_SECONDS", "60"))
     )
     def display_status(node: StorageNode) -> str:
@@ -79,6 +82,7 @@ def node_health(
                 "capacity_bytes": node.capacity_bytes,
                 "used_bytes": node.used_bytes,
                 "last_heartbeat_at": node.last_heartbeat_at,
+                **distribution_engine.capacity_forecast(db, node, now=now, heartbeat_cutoff=heartbeat_cutoff),
             }
             for node in nodes
         ]
@@ -211,7 +215,6 @@ def list_replication_jobs(
     status_filter: str | None = Query(default=None, alias="status"),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
-    _admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> dict:
     stmt = select(ReplicationJob)

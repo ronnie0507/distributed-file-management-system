@@ -89,6 +89,10 @@ export interface ActivityItem {
 }
 
 export interface StorageNodeHealth {
+  usage_growth_bytes_per_day: number | null;
+  estimated_seconds_to_full: number | null;
+  capacity_sample_count: number;
+  capacity_sampled_at: string | null;
   node_id: string;
   node_name: string;
   status: string;

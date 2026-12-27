@@ -1,7 +1,75 @@
 # Distributed File Management System
 
-This repository implements an industry-oriented distributed file management
-system using FastAPI, PostgreSQL, MinIO, Docker Compose, and a React frontend.
+DFMS keeps file metadata in PostgreSQL and versioned bytes in MinIO. Users
+can resume uploads, share files, recover earlier versions and inspect activity.
+Administrators can review accounts, capacity, request pressure and replica health.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  UI[React client] --> Edge[Nginx] --> API[FastAPI]
+  UI --> Auth[Firebase Authentication]
+  API -->|verify identity| Auth
+  API -->|sessions, metadata, jobs and outbox| PG[(PostgreSQL)]
+  API -->|rate limits| Redis
+  API -->|file bytes| Storage[(MinIO)]
+  PG --> Publisher[Outbox publisher] --> MQ[RabbitMQ]
+  MQ --> Worker[Replication worker]
+  Worker --> PG
+  Worker --> Storage
+```
+
+1. The API checks access and upload limits before accepting bytes. Resumable
+   transfers use owner-scoped operation IDs. Legacy uploads can supply an
+   `Idempotency-Key` to retry an uncertain result.
+2. After verification, one database transaction records the version, its
+   storage mapping and the work needed to replicate it. The outbox publisher
+   uses broker confirms. Workers use leases, manual acknowledgments and retries.
+3. Placement considers heartbeat freshness, capacity and reserve space.
+   Independent replicas can be repaired from verified copies under fresh keys,
+   preserving suspect bytes for review. Operators must review orphan reports
+   before cleanup.
+
+The default Compose topology uses separate MinIO instances. The cluster overlay
+exposes a four-drive distributed MinIO deployment as **one logical endpoint**.
+Three application replicas and four cluster drives are different storage models.
+Both local configurations share a host and can fail together.
+
+## Security and operational controls
+
+- Firebase verifies identity. The backend checks roles, session validity,
+  ownership and share permissions including expiry and revocation. The client
+  holds access tokens in memory and uses an HttpOnly refresh cookie.
+- PostgreSQL row-level policies use transaction-local user and session context.
+  Provision the restricted API role as described in the [isolation guide](docs/resilience-status.md#api-isolation-on-postgresql).
+  The backend remains trusted. Keep database and object endpoints private.
+- Nginx limits request sizes and traffic. Redis token buckets, bounded transfer
+  slots and optional per-user upload byte budgets control overload. Separate
+  liveness, readiness and dependency checks help diagnose failures.
+- SHA-256 checks detect changed content. The admin integrity report checks
+  recorded replica state. Run inventory to check actual bytes. Audit events
+  record operations including repair key changes.
+- Use HTTPS outside localhost, supply credentials through private deployment
+  configuration and store recovery keys separately from backup archives.
+
+## Disaster recovery architecture
+
+| Recovery path | Coverage | Validation |
+| --- | --- | --- |
+| Coordinated cluster backup | Optional backup overlay encrypts a logical PostgreSQL dump and verified bytes for every non-purged version from the same snapshot. | Restore into isolated volumes and check version counts, sizes, hashes and permissions. Restart interrupted uploads. |
+| PostgreSQL point-in-time recovery | Separate PostgreSQL 16 stack archives WAL and takes physical base backups. | Replay to the chosen point in isolation and reconcile with matching MinIO objects before serving files. |
+
+Keep writers and workers paused during validation. Use
+`DFMS_RECOVERY_MODE=read-only` for API inspection. Check job and outbox state
+before resuming delivery. The recorded local logical restore covered two files
+and six versions. Off-site retention, independent failure domains, recovery
+time and acceptable data loss still need deployment-specific testing.
+
+See the [restore runbook](docs/disaster-recovery.md), [WAL replay procedure](docs/postgres-pitr.md)
+and [resilience inventory](docs/resilience-status.md) for commands and limitations.
+
+## Implementation history
 
 ## Phase 1 - Foundation
 
@@ -18,7 +86,7 @@ system using FastAPI, PostgreSQL, MinIO, Docker Compose, and a React frontend.
 - [x] Structured validation and HTTP errors
 - [x] Planned file and node API endpoints
 - [x] Focused API tests
-- [ ] Container verification (Docker engine unavailable on the development machine)
+- [ ] Verify each deployment against the topology and recovery runbooks
 
 ## Phase 3 - Engine Development
 
@@ -146,6 +214,15 @@ docker compose --env-file .env.example config --quiet
 These checks do not replace live integration tests. If the Docker daemon is
 unavailable, Compose startup, PostgreSQL migrations, RabbitMQ delivery, etcd
 leases/election, and real multi-node transfers remain unverified.
+
+## Resilience and recovery
+
+See the [resilience inventory](docs/resilience-status.md) for health checks,
+admission behavior and current architecture coverage. The [disaster recovery
+runbook](docs/disaster-recovery.md) covers encrypted cluster backups, isolated
+restores and the evidence to retain from each drill.
+Use the [PostgreSQL PITR guide](docs/postgres-pitr.md) for verified physical
+backups and WAL replay in a separate Compose project.
 
 ## Repository layout
 

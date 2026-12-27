@@ -1,4 +1,5 @@
 import json
+from threading import Event
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -27,6 +28,8 @@ class FakeChannel:
         self.rejections: list[tuple[int, bool]] = []
         self.negative_acknowledgements: list[tuple[int, bool]] = []
         self.prefetch_count = 0
+        self.is_open = True
+        self.consumer_tags = []
 
     def exchange_declare(self, **kwargs) -> None:
         self.exchanges.append(kwargs)
@@ -48,6 +51,7 @@ class FakeChannel:
 
     def basic_consume(self, **kwargs) -> None:
         self.callback = kwargs["on_message_callback"]
+        self.consumer_tags.append("consumer-1")
         assert kwargs["auto_ack"] is False
 
     def start_consuming(self) -> None:
@@ -190,3 +194,51 @@ def test_topology_uses_durable_queue_and_dead_letter_exchange() -> None:
         queue["queue"] == "dfms.jobs.dead" and queue["durable"]
         for queue in channel.queues
     )
+
+
+def test_consumer_stops_polling_an_idle_queue_on_shutdown(monkeypatch) -> None:
+    stop = Event()
+    poll_intervals = []
+
+    def no_delivery(connection, *, time_limit):
+        poll_intervals.append(time_limit)
+        stop.set()
+
+    monkeypatch.setattr(FakeConnection, "process_data_events", no_delivery, raising=False)
+    transport, connections = _transport()
+    handled = []
+    transport.consume_forever(handled.append, stop_event=stop)
+
+    assert len(poll_intervals) == 1
+    assert poll_intervals[0] <= 1
+    assert not connections[0].is_open
+    assert not handled
+
+
+def test_consumer_finishes_active_job_and_leaves_new_delivery_unacknowledged(monkeypatch) -> None:
+    stop = Event()
+    handled = []
+
+    def handle(message):
+        handled.append(message)
+        stop.set()
+
+    def deliver_two(connection, *, time_limit):
+        channel = connection.channel_instance
+        for tag in (7, 8):
+            channel.callback(
+                channel,
+                SimpleNamespace(delivery_tag=tag),
+                pika.BasicProperties(message_id=str(EVENT_ID)),
+                MESSAGE_BODY,
+            )
+
+    monkeypatch.setattr(FakeConnection, "process_data_events", deliver_two, raising=False)
+    transport, connections = _transport()
+    transport.consume_forever(handle, stop_event=stop)
+
+    connection = connections[0]
+    assert len(handled) == 1
+    assert connection.channel_instance.acknowledgements == [7]
+    assert connection.channel_instance.negative_acknowledgements == []
+    assert not connection.is_open

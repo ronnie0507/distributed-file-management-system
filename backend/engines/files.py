@@ -1,4 +1,5 @@
 import hashlib
+import logging
 import os
 import tempfile
 import unicodedata
@@ -9,7 +10,8 @@ from uuid import UUID
 from minio import Minio
 from minio.error import S3Error
 from urllib3 import PoolManager
-from urllib3.util import Timeout
+from urllib3.exceptions import HTTPError
+from urllib3.util import Retry, Timeout
 from urllib3.response import BaseHTTPResponse
 
 
@@ -17,6 +19,7 @@ DEFAULT_BUCKET = "distributed-files"
 MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024
 MAX_RESUMABLE_UPLOAD_BYTES = 1024 * 1024 * 1024
 _CHUNK_SIZE_BYTES = 1024 * 1024
+_POOL_CHECKOUT_SECONDS = 3.0
 
 
 @dataclass(frozen=True)
@@ -50,6 +53,7 @@ class ObjectStore(Protocol):
     def get_object(self, *, bucket: str, object_key: str) -> ObjectReader: ...
 
     def remove_object(self, *, bucket: str, object_key: str) -> None: ...
+
 
 class FileTooLargeError(ValueError):
     pass
@@ -130,21 +134,18 @@ class FileEngine:
                 checksum=digest,
             )
             try:
-                if not self.verify_content(object_key, digest):
+                if not self.verify_content(object_key, digest, expected_size=size_bytes):
                     raise ChecksumMismatchError(
                         "Stored object does not match its SHA-256 checksum"
                     )
-            except Exception as storage_error:
+            except ChecksumMismatchError:
                 try:
                     self._object_store.remove_object(
                         bucket=self._bucket,
                         object_key=object_key,
                     )
-                except Exception as cleanup_error:
-                    raise ExceptionGroup(
-                        "Object verification failed and cleanup also failed",
-                        [storage_error, cleanup_error],
-                    ) from storage_error
+                except (OSError, S3Error, HTTPError):
+                    logging.getLogger(__name__).warning("Could not clean up an unverified object for file %s", file_id)
                 raise
 
         return StoredContent(
@@ -164,13 +165,27 @@ class FileEngine:
         self,
         object_key: str,
         expected_checksum: str,
+        *,
+        expected_size: int | None = None,
     ) -> IO[bytes]:
+        if expected_size is not None and expected_size < 0:
+            raise ChecksumMismatchError("Expected object size cannot be negative")
         spool = tempfile.TemporaryFile(mode="w+b")
         digest = hashlib.sha256()
+        size = 0
         try:
             reader = self.open_content(object_key)
             try:
-                while chunk := reader.read(_CHUNK_SIZE_BYTES):
+                while True:
+                    read_size = _CHUNK_SIZE_BYTES if expected_size is None else min(
+                        _CHUNK_SIZE_BYTES, expected_size - size + 1,
+                    )
+                    chunk = reader.read(read_size)
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    if expected_size is not None and size > expected_size:
+                        raise ChecksumMismatchError("Stored object does not match its expected size")
                     digest.update(chunk)
                     spool.write(chunk)
             finally:
@@ -178,29 +193,44 @@ class FileEngine:
                     reader.close()
                 finally:
                     reader.release_conn()
-        except Exception:
+            if expected_size is not None and size != expected_size:
+                raise ChecksumMismatchError("Stored object does not match its expected size")
+            if digest.hexdigest() != expected_checksum:
+                raise ChecksumMismatchError("Stored object does not match its SHA-256 checksum")
+            spool.seek(0)
+        except BaseException:
             spool.close()
             raise
-        if digest.hexdigest() != expected_checksum:
-            spool.close()
-            raise ChecksumMismatchError(
-                "Stored object does not match its SHA-256 checksum"
-            )
-        spool.seek(0)
         return spool
 
-    def verify_content(self, object_key: str, expected_checksum: str) -> bool:
+    def verify_content(
+        self,
+        object_key: str,
+        expected_checksum: str,
+        *,
+        expected_size: int | None = None,
+    ) -> bool:
         reader = self.open_content(object_key)
         digest = hashlib.sha256()
+        size = 0
         try:
-            while chunk := reader.read(_CHUNK_SIZE_BYTES):
+            while True:
+                read_size = _CHUNK_SIZE_BYTES if expected_size is None else min(
+                    _CHUNK_SIZE_BYTES, expected_size - size + 1,
+                )
+                chunk = reader.read(read_size)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if expected_size is not None and size > expected_size:
+                    return False
                 digest.update(chunk)
         finally:
             try:
                 reader.close()
             finally:
                 reader.release_conn()
-        return digest.hexdigest() == expected_checksum
+        return (expected_size is None or expected_size == size) and digest.hexdigest() == expected_checksum
 
     def delete_content(self, object_key: str) -> None:
         self._object_store.remove_object(
@@ -241,6 +271,13 @@ class FileEngine:
         return safe_name
 
 
+class _StoragePoolManager(PoolManager):
+    def urlopen(self, method: str, url: str, redirect: bool = True, **kwargs) -> BaseHTTPResponse:
+        # Checkout timeout is a request option, not a pool constructor setting.
+        kwargs["pool_timeout"] = _POOL_CHECKOUT_SECONDS
+        return super().urlopen(method, url, redirect=redirect, **kwargs)
+
+
 class MinioObjectStore:
     def __init__(
         self,
@@ -250,10 +287,20 @@ class MinioObjectStore:
         secret_key: str,
         secure: bool = False,
     ) -> None:
-        http_client = PoolManager(
+        http_client = _StoragePoolManager(
             timeout=Timeout(connect=3.0, read=30.0),
             maxsize=10,
             block=True,
+            retries=Retry(
+                total=1,
+                connect=1,
+                read=0,
+                redirect=0,
+                status=0,
+                other=0,
+                raise_on_redirect=False,
+                respect_retry_after_header=False,
+            ),
         )
         self._client = Minio(
             endpoint,

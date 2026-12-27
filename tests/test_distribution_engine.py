@@ -205,3 +205,23 @@ def test_invalid_heartbeat_data_is_rejected(
             latency_ms=latency_ms,
             used_bytes=used_bytes,
         )
+
+
+def test_capacity_reserve_rejects_only_writes_crossing_safe_headroom(db_session: Session) -> None:
+    distribution = DistributionEngine(capacity_reserve_percent=10)
+    node = distribution.register_node(
+        db_session, node_name="node", node_address="http://node", capacity_bytes=1000,
+    )
+    distribution.record_heartbeat(
+        db_session, node_id=node.node_id, status="healthy", latency_ms=1, used_bytes=850,
+    )
+    file_id = uuid4()
+
+    assert distribution.select_targets(
+        db_session, file_id=file_id, replica_count=1, file_size_bytes=50,
+    ) == [node]
+    with pytest.raises(InsufficientHealthyNodesError):
+        distribution.select_targets(db_session, file_id=file_id, replica_count=1, file_size_bytes=51)
+    assert DistributionEngine(capacity_reserve_percent=0).select_targets(
+        db_session, file_id=file_id, replica_count=1, file_size_bytes=150,
+    ) == [node]

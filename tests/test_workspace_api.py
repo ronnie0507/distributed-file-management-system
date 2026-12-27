@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 from sqlalchemy import create_engine, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -17,26 +18,34 @@ try:
     import minio as _minio  # noqa: F401
     import minio.error as _minio_err  # noqa: F401
 except OSError:
+    class MockS3Error(Exception):
+        def __init__(self, code, message, *_details):
+            super().__init__(message)
+            self.code = code
+
     _minio_mock = MagicMock()
     _minio_mock.__path__ = []
     sys.modules.setdefault("minio", _minio_mock)
     _minio_err_mock = MagicMock()
-    _minio_err_mock.S3Error = Exception
+    _minio_err_mock.S3Error = MockS3Error
     sys.modules.setdefault("minio.error", _minio_err_mock)
+
+from minio.error import S3Error
 
 from backend.api.dependencies import get_storage_registry
 from backend.database.base import Base
-from backend.database.models import ReplicationJob, StorageNode, User
+from backend.database.models import FileMetadata, OutboxEvent, ReplicationJob, StorageNode, User
 from backend.database.session import get_db
 from backend.engines.access import access_engine
 from backend.engines.storage import ConfiguredStorageNode, StorageRegistry
+from backend.api.rate_limit import RateDecision
 import backend.main as main_module
 from backend.main import app
 
 
 class AllowAllRateLimiter:
-    async def allow(self, _key: str, *, limit: int, window_seconds: int) -> bool:
-        return True
+    async def admit(self, _policy, *, client_ip, user_id) -> RateDecision:
+        return RateDecision()
 
     async def aclose(self) -> None:
         return None
@@ -69,7 +78,10 @@ class MemoryObjectStore:
         self.objects[f"{bucket}/{object_key}"] = content
 
     def get_object(self, *, bucket: str, object_key: str) -> MemoryObjectReader:
-        return MemoryObjectReader(self.objects[f"{bucket}/{object_key}"])
+        content = self.objects.get(f"{bucket}/{object_key}")
+        if content is None:
+            raise S3Error("NoSuchKey", "Missing test object", None, None, None, MagicMock())
+        return MemoryObjectReader(content)
 
     def remove_object(self, *, bucket: str, object_key: str) -> None:
         self.objects.pop(f"{bucket}/{object_key}", None)
@@ -347,6 +359,167 @@ def test_resumable_upload_version_history_and_ranges(workspace_env: dict) -> Non
         assert result.content == b"end"
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_resumable_upload_repairs_acknowledged_part(workspace_env: dict, missing: bool) -> None:
+    async def exercise() -> None:
+        actor = workspace_env["tokens"]["alice"]
+        upload = str(uuid4())
+        path = f"/api/uploads/{upload}"
+        payload = {"upload_id": upload, "filename": "records.txt", "size_bytes": 3}
+        part = {"part": ("part", b"one")}
+        assert (await _req("POST", "/api/uploads", actor, json=payload)).status_code == 200
+        assert (await _req("PUT", path + "/parts/0", actor, files=part)).json()["next_part"] == 1
+
+        key = f"distributed-files/upload-parts/{upload}/0"
+        store = next(s for s in workspace_env["stores"].values() if key in s.objects)
+        if missing:
+            del store.objects[key]
+        else:
+            store.objects[key] = b"bad"
+
+        complete = await _req("POST", path + "/complete", actor)
+        assert complete.status_code == 409
+        assert complete.json()["error"]["code"] == "UPLOAD_PART_REPAIR_REQUIRED"
+        assert complete.headers["X-Upload-Repair-Part"] == "0"
+        with workspace_env["session_factory"]() as db:
+            assert db.get(FileMetadata, UUID(upload)) is None
+
+        changed = await _req("PUT", path + "/parts/0", actor, files={"part": ("part", b"two")})
+        assert changed.status_code == 409
+        assert (await _req("PUT", path + "/parts/0", actor, files=part)).json()["next_part"] == 1
+        assert (await _req("POST", path + "/complete", actor)).status_code == 200
+        download = await _req("GET", f"/api/files/{upload}/download", actor)
+        assert download.content == b"one"
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("upload_kind", ["legacy", "keyed", "resumable"])
+def test_upload_preserves_committed_content_when_commit_receipt_is_lost(
+    workspace_env: dict, monkeypatch: pytest.MonkeyPatch, upload_kind: str,
+) -> None:
+    async def exercise() -> None:
+        actor = workspace_env["tokens"]["alice"]
+        upload = str(uuid4())
+        complete_path = f"/api/uploads/{upload}/complete"
+        if upload_kind == "resumable":
+            payload = {"upload_id": upload, "filename": "receipt.txt", "size_bytes": 3}
+            assert (await _req("POST", "/api/uploads", actor, json=payload)).status_code == 200
+            part = {"part": ("part", b"one")}
+            assert (await _req("PUT", f"/api/uploads/{upload}/parts/0", actor, files=part)).status_code == 200
+
+        session_type = workspace_env["session_factory"].class_
+        original_commit = session_type.commit
+        headers = {"Idempotency-Key": "upload-receipt"} if upload_kind == "keyed" else {}
+        legacy_kwargs = {"files": {"file": ("receipt.txt", b"one")}}
+
+        def commit_then_lose_receipt(db):
+            original_commit(db)
+            raise OperationalError(None, None, OSError("database connection lost"))
+
+        with monkeypatch.context() as patches:
+            patches.setattr(session_type, "commit", commit_then_lose_receipt)
+            if upload_kind == "resumable":
+                response = await _req("POST", complete_path, actor)
+            else:
+                response = await _req(
+                    "POST", "/api/files/upload", actor, headers=headers.copy(), **legacy_kwargs,
+                )
+        assert response.status_code == 503
+        assert response.json()["error"]["code"] == "UPLOAD_COMMIT_UNKNOWN"
+
+        if upload_kind == "resumable":
+            replay = await _req("POST", complete_path, actor)
+            assert replay.status_code == 200
+            assert replay.json()["file_id"] == upload
+        elif upload_kind == "keyed":
+            assert response.headers["Retry-After"] == "1"
+            replay = await _req("POST", "/api/files/upload", actor, headers=headers.copy(), **legacy_kwargs)
+            assert replay.status_code == 201
+            assert sum(len(store.objects) for store in workspace_env["stores"].values()) == 1
+
+        with workspace_env["session_factory"]() as db:
+            files = list(db.scalars(select(FileMetadata)))
+            assert len(files) == 1
+            file_id = files[0].file_id
+            assert len(list(db.scalars(select(OutboxEvent)))) == 1
+        download = await _req("GET", f"/api/files/{file_id}/download", actor)
+        assert download.content == b"one"
+
+    asyncio.run(exercise())
+
+
+def test_legacy_upload_idempotency_is_scoped_to_actor_and_request(
+    workspace_env: dict, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def exercise() -> None:
+        alice = workspace_env["tokens"]["alice"]
+        bob = workspace_env["tokens"]["bob"]
+        path = "/api/files/upload"
+        headers = {"Idempotency-Key": "same-key"}
+        file = {"file": ("report.txt", b"one", "text/plain")}
+        folder = await _req("POST", "/api/folders", alice, json={"name": "Projects"})
+        assert folder.status_code == 201
+
+        invalid = await _req("POST", path, alice, headers={"Idempotency-Key": " "}, files=file)
+        assert invalid.status_code == 400
+        original = await _req("POST", path, alice, headers=headers.copy(), files=file)
+        assert original.status_code == 201
+        original_id = original.json()["file_id"]
+
+        def reject_storage(*_args, **_kwargs):
+            raise AssertionError("An idempotent replay must not write to storage.")
+
+        with monkeypatch.context() as patches:
+            patches.setattr(MemoryObjectStore, "put_object", reject_storage)
+            replay = await _req("POST", path, alice, headers=headers.copy(), files=file)
+            assert replay.status_code == 201
+            assert replay.json()["file_id"] == original_id
+            for different in [
+                {"files": {"file": ("report.txt", b"two", "text/plain")}},
+                {"files": {"file": ("other.txt", b"one", "text/plain")}},
+                {"files": {"file": ("report.txt", b"one", "application/json")}},
+                {"files": file, "data": {"folder_id": folder.json()["folder_id"]}},
+            ]:
+                conflict = await _req("POST", path, alice, headers=headers.copy(), **different)
+                assert conflict.status_code == 409
+                assert conflict.json()["error"]["code"] == "IDEMPOTENCY_CONFLICT"
+
+        independent = await _req("POST", path, bob, headers=headers.copy(), files=file)
+        assert independent.status_code == 201
+        assert independent.json()["file_id"] != original_id
+        assert sum(len(store.objects) for store in workspace_env["stores"].values()) == 2
+
+        trashed = await _req("DELETE", f"/api/files/{original_id}", alice)
+        assert trashed.status_code == 204
+        gone = await _req("POST", path, alice, headers=headers.copy(), files=file)
+        assert gone.status_code == 410
+        assert sum(len(store.objects) for store in workspace_env["stores"].values()) == 2
+
+    asyncio.run(exercise())
+
+
+def test_legacy_upload_cleans_storage_when_metadata_preparation_fails(
+    workspace_env: dict, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.api.routes import files as file_routes
+
+    def fail_before_commit(*_args, **_kwargs):
+        raise OperationalError(None, None, OSError("database connection lost"))
+
+    monkeypatch.setattr(file_routes, "publish_version", fail_before_commit)
+    response = asyncio.run(_req(
+        "POST", "/api/files/upload", workspace_env["tokens"]["alice"],
+        files={"file": ("receipt.txt", b"one")},
+    ))
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "METADATA_UNAVAILABLE"
+    with workspace_env["session_factory"]() as db:
+        assert db.scalars(select(FileMetadata)).first() is None
+        assert db.scalars(select(OutboxEvent)).first() is None
+    assert all(not store.objects for store in workspace_env["stores"].values())
 
 
 def test_admin_suspension_revokes_existing_access(workspace_env: dict) -> None:
