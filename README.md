@@ -95,6 +95,42 @@ If one copy goes missing, the replica record identifies the affected version.
 A worker can check another copy against that version's checksum, write a
 replacement and update the location without changing the user's filename.
 
+## How DFMS addresses common distributed storage failures
+
+DFMS combines established storage techniques so operators can trace what
+happened to a file, recover a verified copy and investigate the failure.
+The project focuses on gaps that can arise when the upload API, metadata
+database, message broker and object store fail independently.
+
+### Repairing a replica while preserving evidence
+
+Suppose one copy of **Atlas.pdf** fails its SHA-256 check. In independent-node
+mode, the [replication worker](backend/engines/replication.py) can repair it
+from another verified copy. It writes the replacement under a new object key
+and checks the result against the version's stored digest before switching
+the replica record. The `replica_repaired` audit event links the previous
+and replacement keys to the file version, node and repair job.
+
+An operator can then inspect the suspect bytes without taking the repaired
+copy out of service. Retaining the old object consumes storage and requires
+operator review. The old object has no write protection against later changes.
+In cluster mode, MinIO manages drive-level healing internally.
+
+### Other failure scenarios
+
+| What can go wrong? | How DFMS responds | Remaining limitation |
+| --- | --- | --- |
+| An upload succeeds but the client loses the response. | The client can retry with the same upload operation ID or legacy idempotency key to avoid creating a duplicate. | A new identifier can represent a new upload. |
+| The API commits metadata just before the broker goes offline. | PostgreSQL saves the pending replication event in the same transaction. The outbox publisher can deliver it when the broker recovers. | Copies may remain pending during the outage. |
+| An interrupted operation leaves an object with no matching metadata. | The recovery inventory reports potential orphans for review against file records and repair history. | An unmatched key alone does not prove the object is safe to delete. |
+| A storage node stops responding or approaches capacity. | Placement checks recent heartbeats and reserved capacity. The admin console estimates time to capacity from usage trends. | Estimates depend on declared capacity and recent growth. They cannot guarantee physical disk space. |
+
+These controls use established industry practices. The project's contribution
+is connecting them in one file management workflow with an audit trail.
+The single-host deployment cannot demonstrate survival of a host or site
+failure. See [resilience status](docs/resilience-status.md) for implementation
+details and [recovery drills](docs/disaster-recovery.md) for validation steps.
+
 ## Architecture
 
 ```mermaid
