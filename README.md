@@ -4,6 +4,59 @@ DFMS keeps file metadata in PostgreSQL and versioned bytes in MinIO. Users
 can resume uploads, share files, recover earlier versions and inspect activity.
 Administrators can review accounts, capacity, request pressure and replica health.
 
+[Quick start](#quick-start) · [Interface tour](#interface-tour) · [Architecture](#architecture) · [Disaster recovery](#disaster-recovery-architecture)
+
+![DFMS homepage with a luminous file orbit and glass navigation](docs/screenshots/home.jpg)
+
+## Interface tour
+
+On the homepage, move the pointer to tilt the
+file illustration and shift the light behind it. Scroll through **How it works**
+to follow a file from a private workspace to verified copies and shared access.
+The homepage and workspace have pause controls for decorative motion. DFMS
+also respects the system’s reduced-motion preference.
+
+The screenshots below use sample accounts, files and storage metrics.
+
+### Workspace overview
+
+Open a recent upload to inspect its details, or select a summary card to browse
+files, folders, storage analytics or shared items. The overview shows recent
+activity alongside storage by file type. When a workspace has more than 100
+files, the storage summary labels the subset it analyzed.
+
+![Workspace overview showing recent uploads, storage by type and activity](docs/screenshots/overview.jpg)
+
+### My Files
+
+Search by name, filter by type or switch between list and grid views.
+Select a file to preview it, inspect its versions or manage sharing. On narrow
+screens, file actions appear below each filename.
+
+![My Files in list view with folders, filters, availability and file actions](docs/screenshots/files.jpg)
+
+<details>
+<summary>View the mobile file browser and sign-in screen</summary>
+
+<img src="docs/screenshots/mobile.jpg" alt="Mobile file list with actions below each filename" width="320">
+
+![Sign-in screen with account creation and password recovery](docs/screenshots/sign-in.jpg)
+
+</details>
+
+### Admin console
+
+Check backend readiness, node capacity, replication jobs and transfer limits.
+Expand **File integrity report** to see versions with missing, damaged or
+insufficient copies. The report uses stored verification records. **Refresh**
+updates the dashboard and user list, and a warning appears if cluster data
+cannot be refreshed.
+
+Admins can search across owners and filenames, page through results in groups
+of 50, review audit events and manage user roles and sessions.
+
+![Admin console showing storage health, job counts and request admission](docs/screenshots/admin.jpg)
+
 ## Project scope — distributed storage and file metadata management
 
 ### What makes DFMS distributed?
@@ -179,13 +232,22 @@ service-account credentials.
 
 ### Frontend workspaces
 
-The React frontend provides protected `/app` and `/admin` workspaces. After
-Firebase authentication, the backend-returned DFMS role determines the
-destination: administrators go to `/admin`; viewer, editor, and manager roles
-go to `/app`. Both workspaces use the authenticated file APIs. The user
-workspace supports file listing, search, upload, download, deletion, and version
-history; the admin workspace also displays system-wide files and storage-node
-health. API authorization remains enforced by the backend.
+Open [the local gateway](http://localhost:8080) with the default Compose
+settings. After Firebase sign-in, DFMS sends administrators to `/admin` and
+viewers, editors and managers to `/app`. The API enforces permissions on
+each request.
+
+| Route | What you can do |
+| --- | --- |
+| `/`, `/login` | Explore the storage workflow, sign in, register or request a password reset. |
+| `/app`, `/app/files` | Review activity, organize folders, preview files and restore versions. |
+| `/app/recent`, `/app/starred`, `/app/shared` | Return to recent files, favorites and files shared with you. |
+| `/app/uploads`, `/app/trash` | Track transfers, retry failed uploads and recover deleted files. |
+| `/app/analytics`, `/app/activity` | Explore storage usage, upload trends and recorded actions. |
+| `/app/settings` | Review your profile and manage your session. |
+| `/admin` | Monitor storage and jobs, search across accounts and manage users as an administrator. |
+
+### Local services
 
 Compose initializes the legacy schema for a new PostgreSQL volume, then runs the
 Alembic upgrades before starting the API and worker. The worker publishes
