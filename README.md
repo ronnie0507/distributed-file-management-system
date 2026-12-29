@@ -102,6 +102,17 @@ happened to a file, recover a verified copy and investigate the failure.
 The project focuses on gaps that can arise when the upload API, metadata
 database, message broker and object store fail independently.
 
+| Industry challenge | How our DFMS addresses it |
+| --- | --- |
+| Silent data corruption | SHA-256 verification detects corrupted replicas and triggers repair. |
+| Blind replication | Health-aware and capacity-aware node selection. |
+| Loss of evidence during repair | Preserves corrupted objects for investigation in independent-replica mode. |
+| Duplicate uploads during network failures | Idempotent and resumable uploads. |
+| Metadata and storage inconsistency | Transactional outbox and orphan object detection. |
+| Reactive storage management | Predicts when storage nodes may run out of capacity. |
+| Cascading failures | Circuit breakers, rate limiting and backpressure. |
+| Limited repair transparency | Auditable repair history and administrative monitoring. |
+
 ### Repairing a replica while preserving evidence
 
 Suppose one copy of **Atlas.pdf** fails its SHA-256 check. In independent-node
