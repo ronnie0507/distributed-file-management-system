@@ -1,4 +1,7 @@
+import http.client
+import json
 import os
+from urllib.parse import urlencode
 import re
 import secrets
 
@@ -87,11 +90,17 @@ def _refresh_cookie_secure() -> bool:
     return os.getenv("REFRESH_COOKIE_SECURE", default).lower() == "true"
 
 
-def _set_refresh_cookie(response: Response, token: str) -> None:
+def _set_refresh_cookie(response: Response, token: str, request: Request) -> None:
+    persistent = getattr(request.state, "remember", request.cookies.get("dfms_session_only") != "1")
+    if persistent:
+        response.delete_cookie("dfms_session_only", path=_REFRESH_COOKIE_PATH)
+    else:
+        response.set_cookie("dfms_session_only", "1", path=_REFRESH_COOKIE_PATH,
+                            httponly=True, secure=_refresh_cookie_secure(), samesite="strict")
     response.set_cookie(
         key=_REFRESH_COOKIE_NAME,
         value=token,
-        max_age=_REFRESH_COOKIE_MAX_AGE,
+        max_age=_REFRESH_COOKIE_MAX_AGE if persistent else None,
         httponly=True,
         secure=_refresh_cookie_secure(),
         samesite="strict",
@@ -215,7 +224,7 @@ def login(
         request_id=request_id,
     )
     db.commit()
-    _set_refresh_cookie(response, refresh_token)
+    _set_refresh_cookie(response, refresh_token, http_request)
     return TokenResponse(access_token=token)
 
 
@@ -353,7 +362,7 @@ def firebase_login(
         details={"provider": "firebase", "role": user.role},
     )
     db.commit()
-    _set_refresh_cookie(response, refresh_token)
+    _set_refresh_cookie(response, refresh_token, http_request)
     return FirebaseAuthResponse(
         access_token=token,
         user=UserResponse(
@@ -475,7 +484,7 @@ def firebase_register(
         details={"provider": "firebase", "role": user.role},
     )
     db.commit()
-    _set_refresh_cookie(response, refresh_token)
+    _set_refresh_cookie(response, refresh_token, http_request)
     return FirebaseAuthResponse(
         access_token=token,
         user=UserResponse(
@@ -539,7 +548,7 @@ def refresh(
         request_id=request_id,
     )
     db.commit()
-    _set_refresh_cookie(response, replacement_token)
+    _set_refresh_cookie(response, replacement_token, http_request)
     return TokenResponse(
         access_token=access_engine.create_access_token(
             session.user_id,
@@ -585,3 +594,92 @@ def get_me(user: User = Depends(get_current_user)) -> UserResponse:
         email=user.email,
         role=user.role,
     )
+
+
+class PasswordRequest(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=1, max_length=4096, repr=False)
+    remember: bool = False
+
+
+class PasswordRegistration(PasswordRequest):
+    username: str = Field(min_length=3, max_length=100)
+
+
+class ResetRequest(BaseModel):
+    email: EmailStr
+
+
+def _firebase_password(operation: str, email: str, password: str = "") -> str:
+    key = os.getenv("FIREBASE_API_KEY", "").strip()
+    unavailable = HTTPException(503, detail={
+        "code": "AUTH_UNAVAILABLE", "message": "Authentication service unavailable.",
+    })
+    if not key:
+        raise unavailable
+    body = {"email": email}
+    if operation == "sendOobCode":
+        body["requestType"] = "PASSWORD_RESET"
+    else:
+        body.update(password=password, returnSecureToken=True)
+
+    # Fixed HTTPS destination, no redirects or request-URL logging.
+    conn = http.client.HTTPSConnection("identitytoolkit.googleapis.com", timeout=10)
+    try:
+        conn.request("POST", "/v1/accounts:" + operation + "?" + urlencode({"key": key}),
+                     json.dumps(body), {"Content-Type": "application/json"})
+        result = conn.getresponse()
+        data = json.loads(result.read(131072))
+    except (OSError, http.client.HTTPException, ValueError):
+        raise unavailable from None
+    finally:
+        conn.close()
+    if not isinstance(data, dict):
+        raise unavailable
+    if result.status == 200:
+        if operation == "sendOobCode":
+            return ""
+        token = data.get("idToken")
+        if isinstance(token, str) and 0 < len(token) <= 8192:
+            return token
+        raise unavailable
+
+    error = data.get("error")
+    code = str(error.get("message", "")).split(" :")[0] if isinstance(error, dict) else ""
+    if result.status == 429 or code == "TOO_MANY_ATTEMPTS_TRY_LATER":
+        raise HTTPException(429, detail={"code": "RATE_LIMITED", "message": "Try again later."})
+    if operation == "sendOobCode" and code == "EMAIL_NOT_FOUND":
+        return ""
+    if operation == "signUp" and code == "EMAIL_EXISTS":
+        # Resume interrupted registration only after proving password ownership.
+        return _firebase_password("signInWithPassword", email, password)
+    if code in {"WEAK_PASSWORD", "PASSWORD_DOES_NOT_MEET_REQUIREMENTS"}:
+        raise HTTPException(400, detail={"code": "WEAK_PASSWORD", "message": "Choose a stronger password."})
+    if code in {"INVALID_LOGIN_CREDENTIALS", "INVALID_PASSWORD", "EMAIL_NOT_FOUND", "USER_DISABLED"}:
+        raise HTTPException(401, detail={"code": "INVALID_CREDENTIALS", "message": "Email or password is incorrect."})
+    raise unavailable
+
+
+@router.post("/password", response_model=FirebaseAuthResponse)
+def password_login(http_request: Request, response: Response, payload: PasswordRequest,
+                   db: Session = Depends(get_db)) -> FirebaseAuthResponse:
+    token = _firebase_password("signInWithPassword", str(payload.email), payload.password)
+    http_request.state.remember = payload.remember
+    response.headers["Cache-Control"] = "no-store"
+    return firebase_login(http_request, response, FirebaseLoginRequest(id_token=token), db)
+
+
+@router.post("/password/register", response_model=FirebaseAuthResponse, status_code=201)
+def password_register(http_request: Request, response: Response, payload: PasswordRegistration,
+                      db: Session = Depends(get_db)) -> FirebaseAuthResponse:
+    token = _firebase_password("signUp", str(payload.email), payload.password)
+    http_request.state.remember = payload.remember
+    response.headers["Cache-Control"] = "no-store"
+    identity = FirebaseRegisterRequest(id_token=token, username=payload.username)
+    return firebase_register(http_request, response, identity, db)
+
+
+@router.post("/password/reset", status_code=204)
+def password_reset(payload: ResetRequest) -> Response:
+    _firebase_password("sendOobCode", str(payload.email))
+    return Response(status_code=204, headers={"Cache-Control": "no-store"})

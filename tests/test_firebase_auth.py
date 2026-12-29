@@ -485,3 +485,39 @@ def test_recovery_preserves_firebase_links_and_roles(firebase_env, monkeypatch):
     response = asyncio.run(_post_firebase("user@dfms.local"))
     assert response.status_code == 200
     assert response.json()["user"]["role"] == "viewer"
+
+
+@pytest.mark.parametrize("action", ["", "/register", "/reset"])
+def test_password_gateway_keeps_provider_secrets_on_server(firebase_env, monkeypatch, action):
+    monkeypatch.setenv("FIREBASE_API_KEY", "server-only-test-key")
+    upstream = MagicMock()
+    upstream.status = 200
+    upstream.read.return_value = b'{"idToken":"provider-token","refreshToken":"private-refresh"}'
+    connection = MagicMock()
+    connection.getresponse.return_value = upstream
+    monkeypatch.setattr(auth_routes.http.client, "HTTPSConnection", lambda *a, **kw: connection)
+    email = "new@example.org" if action == "/register" else "user@dfms.local"
+    verify = MagicMock(return_value=FirebaseIdentity(uid="verified", email=email, email_verified=True))
+    monkeypatch.setattr(auth_routes, "verify_firebase_id_token", verify)
+
+    async def submit():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            payload = {"email": "new@example.org" if action == "/register" else "user@example.org",
+                       "password": "browser-password", "username": "newuser"}
+            return await client.post("/api/auth/password" + action, json=payload)
+
+    response = asyncio.run(submit())
+    assert response.status_code == {"": 200, "/register": 201, "/reset": 204}[action]
+    assert "server-only-test-key" in connection.request.call_args.args[1]
+    if action != "/reset":
+        verify.assert_called_once_with("provider-token")
+        assert response.json()["access_token"]
+        assert "Max-Age" not in response.headers["set-cookie"]
+    for secret in ("server-only-test-key", "provider-token", "private-refresh", "browser-password"):
+        assert secret not in response.text + str(response.headers)
+
+    upstream.status = 403
+    upstream.read.return_value = b'{"error":{"message":"server-only-test-key"}}'
+    failure = asyncio.run(submit())
+    assert failure.status_code == 503
+    assert "server-only-test-key" not in failure.text

@@ -36,7 +36,7 @@ _ADMISSION_DECISIONS = Counter(
 _RETRY_WHEN_UNAVAILABLE = 5
 _REDIS_UNAVAILABLE = (RedisError, OSError, TimeoutError)
 _RECOVERY_AUTH_WRITES = {
-    "/api/auth/login", "/api/auth/firebase", "/api/auth/refresh", "/api/auth/logout",
+    "/api/auth/login", "/api/auth/firebase", "/api/auth/password", "/api/auth/refresh", "/api/auth/logout",
 }
 _MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
@@ -269,9 +269,9 @@ def rate_policy(method: str, path: str) -> RatePolicy | None:
     path = path.rstrip("/")
     if method == "OPTIONS" or not path.startswith("/api/") or path in _HEALTH_PATHS:
         return None
-    if path in {"/api/auth/login", "/api/auth/firebase"}:
+    if path in {"/api/auth/login", "/api/auth/firebase", "/api/auth/password"}:
         return _LOGIN
-    if path in {"/api/auth/register", "/api/auth/firebase/register"}:
+    if path in {"/api/auth/register", "/api/auth/firebase/register", "/api/auth/password/register", "/api/auth/password/reset"}:
         return _REGISTRATION
     if path == "/api/auth/refresh":
         return _REFRESH

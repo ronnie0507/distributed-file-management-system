@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
-import { isFirebaseConfigured, requestPasswordReset } from "../lib/firebase";
+import { requestPasswordReset } from "../lib/firebase";
 import type { DfmsRole } from "../lib/api";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -279,7 +279,7 @@ export function LoginFormPanel() {
           </div>
         )}
 
-        {/* Initial Firebase session check overlay */}
+        {/* Initial DFMS session check overlay */}
         {isInitializing ? (
           <div className="flex flex-col items-center justify-center py-12 text-center">
             <Loader2 className="h-6 w-6 animate-spin text-violet-400" />
@@ -289,19 +289,6 @@ export function LoginFormPanel() {
           </div>
         ) : (
           <>
-            {!isFirebaseConfigured && (
-              <div
-                role="alert"
-                className="mb-5 flex items-start gap-2.5 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3.5 py-3 text-xs text-amber-200"
-              >
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
-                <span>
-                  Firebase client configuration is missing. Check environment
-                  variables before signing in.
-                </span>
-              </div>
-            )}
-
             <AnimatePresence mode="wait">
               {formError && (
                 <motion.div
@@ -692,8 +679,7 @@ export function LoginFormPanel() {
                 type="submit"
                 disabled={
                   isSubmitting ||
-                  Boolean(verifiedRole) ||
-                  !isFirebaseConfigured
+                  Boolean(verifiedRole)
                 }
                 whileHover={{ scale: isSubmitting ? 1 : 1.008 }}
                 whileTap={{ scale: isSubmitting ? 1 : 0.988 }}

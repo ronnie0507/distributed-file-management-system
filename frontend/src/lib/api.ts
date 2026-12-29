@@ -156,34 +156,17 @@ async function apiRequest<T>(
   return (await response.json()) as T;
 }
 
-export async function exchangeFirebaseToken(
-  idToken: string,
+export async function passwordSession(
+  email: string, password: string, remember: boolean, username?: string,
 ): Promise<FirebaseAuthResponse> {
-  const response = await fetch("/api/auth/firebase", {
+  const path = username === undefined ? "/api/auth/password" : "/api/auth/password/register";
+  const response = await fetch(path, {
     method: "POST",
-    credentials: "include",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ id_token: idToken }),
+    body: JSON.stringify({ email: email.trim(), password, remember, username: username?.trim() }),
   });
   if (!response.ok) throw await parseErrorResponse(response);
-  return (await response.json()) as FirebaseAuthResponse;
-}
-
-export async function registerFirebaseAccount(
-  idToken: string,
-  username?: string,
-): Promise<FirebaseAuthResponse> {
-  const response = await fetch("/api/auth/firebase/register", {
-    method: "POST",
-    credentials: "include",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      id_token: idToken,
-      ...(username && username.trim() ? { username: username.trim() } : {}),
-    }),
-  });
-  if (!response.ok) throw await parseErrorResponse(response);
-  return (await response.json()) as FirebaseAuthResponse;
+  return response.json();
 }
 
 export async function refreshSession(): Promise<string> {

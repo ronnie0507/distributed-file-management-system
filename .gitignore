@@ -35,6 +35,11 @@ htmlcov/
 .DS_Store
 Thumbs.db
 
-D:/DFMS-Secrets/
+**/*firebase-adminsdk*.json
+**/*service-account*.json
+**/*serviceAccount*.json
+*.pem
+*.key
+
 # Local database files
 *.db

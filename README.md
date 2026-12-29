@@ -296,8 +296,11 @@ docker compose up --build
 
 ### Firebase sign-in
 
-Set `FIREBASE_PROJECT_ID` and the `VITE_FIREBASE_*` client values in `.env`
-from the same Firebase project. The backend verifies ID tokens against
+Set `FIREBASE_PROJECT_ID` and `FIREBASE_API_KEY` in the ignored `.env` file from
+the same Firebase project. Rename any old VITE_FIREBASE_API_KEY entry,
+rebuild the web and API services, and retire previously distributed keys after
+checking other clients. Use HTTPS outside localhost. The API handles passwords
+and reset requests server-side and verifies ID tokens against
 Firebase's public signing certificates, so normal sign-in does not require a
 service-account key. Optionally set `FIREBASE_SERVICE_ACCOUNT_JSON` (or
 `GOOGLE_APPLICATION_CREDENTIALS`) to enable revoked-token checks. Never commit
