@@ -9,6 +9,7 @@ import {
   Layers,
   LogOut,
   Menu,
+  Pause, Play, ArrowUpRight,
   PanelLeftClose,
   PanelLeftOpen,
   Settings,
@@ -19,9 +20,12 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { Link, NavLink, useNavigate } from "react-router-dom";
+import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 import { useUploads } from "../../context/UploadContext";
+
+import { WorkspaceArt } from "./WorkspaceArt";
+import "./workspace.css";
 
 interface NavItem {
   to: string;
@@ -50,7 +54,9 @@ export function AppShell({
   const { user, signOut } = useAuth();
   const { tasks } = useUploads();
   const navigate = useNavigate();
-  const [collapsed, setCollapsed] = useState(false);
+  const { pathname } = useLocation();
+  const [collapsed, setCollapsed] = useState(() => sessionStorage.getItem("dfms-rail") === "compact");
+  const [paused, setPaused] = useState(() => sessionStorage.getItem("dfms-motion") === "paused");
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const activeUploads = tasks.filter((t) => t.status === "uploading").length;
@@ -98,6 +104,11 @@ export function AppShell({
     });
   }
 
+  const destinations = groups.flatMap(group => group.items);
+  const current = destinations.findIndex(item => item.to === pathname);
+  const overview = pathname === "/app";
+  const active = destinations[current];
+
   const handleSignOut = async () => {
     await signOut();
     navigate("/login", { replace: true });
@@ -126,7 +137,10 @@ export function AppShell({
           {!isMobile ? (
             <button
               type="button"
-              onClick={() => setCollapsed((c) => !c)}
+              onClick={() => {
+                sessionStorage.setItem("dfms-rail", collapsed ? "full" : "compact");
+                setCollapsed(!collapsed);
+              }}
               aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
               className="hidden rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 lg:inline-flex"
             >
@@ -225,11 +239,11 @@ export function AppShell({
   );
 
   return (
-    <div className="dfms-workspace flex min-h-screen bg-slate-50 text-slate-900">
+    <div data-paused={paused} data-page={pathname} className="dfms-workspace flex min-h-screen bg-slate-50 text-slate-900">
       {/* Desktop Sidebar */}
       <aside
         className={`hidden shrink-0 border-r border-slate-200/80 bg-white transition-all duration-200 lg:block ${
-          collapsed ? "w-[72px]" : "w-64"
+          collapsed ? "w-[92px]" : "w-64"
         }`}
       >
         <div className="sticky top-0 h-screen overflow-y-auto">{renderNav(false)}</div>
@@ -242,7 +256,7 @@ export function AppShell({
             className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs"
             onClick={() => setMobileOpen(false)}
           />
-          <div className="relative z-10 h-full w-64 shadow-xl">{renderNav(true)}</div>
+          <div className="relative z-10 h-full w-64 overflow-y-auto shadow-xl">{renderNav(true)}</div>
         </div>
       )}
 
@@ -258,17 +272,21 @@ export function AppShell({
             >
               <Menu className="h-5 w-5" />
             </button>
-            <div>
-              <h1 className="text-base font-semibold text-slate-900 sm:text-lg">
-                {title}
-              </h1>
-              {subtitle && (
-                <p className="hidden text-xs text-slate-500 sm:block">{subtitle}</p>
-              )}
-            </div>
+            <span className="workspace-crumb">{active?.label ?? title}</span>
           </div>
-
-          <div className="flex items-center gap-2.5">
+          <div className="workspace-actions flex items-center gap-2.5">
+            <button
+              type="button"
+              className="motion-toggle"
+              aria-label={paused ? "Resume decorative motion" : "Pause decorative motion"}
+              title={paused ? "Resume animation" : "Pause animation"}
+              onClick={() => {
+                sessionStorage.setItem("dfms-motion", paused ? "running" : "paused");
+                setPaused(!paused);
+              }}
+            >
+              {paused ? <Play size={15} /> : <Pause size={15} />}
+            </button>
             {actions}
             <Link
               to="/app/uploads"
@@ -285,6 +303,19 @@ export function AppShell({
         </header>
 
         <main className="mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6 lg:p-8">
+          <section className="workspace-banner" aria-labelledby="page-title">
+            <WorkspaceArt icon={active?.icon ?? Layers} index={current} paused={paused} />
+            <div className="workspace-copy">
+              <p className="workspace-eyebrow">
+                {overview ? "Workspace overview" : groups.find(group => group.items.some(item => item.to === pathname))?.title}
+              </p>
+              <h1 id="page-title">{overview ? <>Welcome back, <em>{user?.username}</em></> : title}</h1>
+              {subtitle && <p>{subtitle}</p>}
+              {overview && (
+                <Link to="/app/files">Browse files <ArrowUpRight size={16} /></Link>
+              )}
+            </div>
+          </section>
           {children}
         </main>
       </div>

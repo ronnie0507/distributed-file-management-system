@@ -40,6 +40,8 @@ import type {
   StorageNodeHealth,
 } from "../../types/dfms";
 
+const FILE_PAGE_SIZE = 50;
+
 export function AdminConsolePage() {
   const { accessToken } = useAuth();
   const { pushToast } = useToast();
@@ -50,7 +52,11 @@ export function AdminConsolePage() {
   const [auditLogs, setAuditLogs] = useState<ActivityItem[]>([]);
   const [apiStatus, setApiStatus] = useState<string>("checking");
   const [fileSearch, setFileSearch] = useState("");
-  const [fileRefresh, setFileRefresh] = useState(0);
+  const [refresh, setRefresh] = useState(0);
+  const [fileOffset, setFileOffset] = useState(0);
+  const [fileTotal, setFileTotal] = useState(0);
+  const [fileState, setFileState] = useState<"loading" | "ready" | "failed">("loading");
+  const [telemetryFailed, setTelemetryFailed] = useState(false);
   const [admission, setAdmission] = useState<AdmissionSnapshot | null>(null);
   const [operations, setOperations] = useState<OperationsSummary | null>(null);
   const [loading, setLoading] = useState(true);
@@ -73,6 +79,7 @@ export function AdminConsolePage() {
         listActivity(accessToken, { limit: 25, scope: "all" }),
         getAdmissionSnapshot(accessToken).catch(() => null),
       ]);
+      setTelemetryFailed(false);
       setApiStatus(readyRes.status);
       setNodes(nodeRes.storage_nodes);
       setJobs(jobRes.items);
@@ -80,6 +87,7 @@ export function AdminConsolePage() {
       setAdmission(snapshot);
       setAuditLogs(actRes.items);
     } catch (err) {
+      setTelemetryFailed(true);
       pushToast(
         "error",
         err instanceof Error ? err.message : "Failed to load admin telemetry.",
@@ -94,25 +102,39 @@ export function AdminConsolePage() {
     let active = true;
     const timer = window.setTimeout(() => {
       listFiles(accessToken, {
-        limit: 50,
+        limit: FILE_PAGE_SIZE,
+        offset: fileOffset,
         q: fileSearch.trim() || undefined,
         sort_by: "created_at",
         sort_dir: "desc",
       }).then((result) => {
-        if (active) setAllFiles(result.items);
+        if (!active) return;
+        if (fileOffset > 0 && fileOffset >= result.total) {
+          setFileOffset(0);
+          return;
+        }
+        setAllFiles(result.items);
+        setFileTotal(result.total);
+        setFileState("ready");
       }).catch(() => {
-        if (active) pushToast("error", "Unable to load files.");
+        if (active) setFileState("failed");
       });
     }, fileSearch ? 300 : 0);
     return () => {
       active = false;
       window.clearTimeout(timer);
     };
-  }, [accessToken, fileSearch, fileRefresh, pushToast]);
+  }, [accessToken, fileSearch, fileOffset, refresh]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  const refreshDashboard = () => {
+    setFileState("loading");
+    setRefresh(revision => revision + 1);
+    void loadAll();
+  };
 
   const totalCapacity = nodes.reduce((s, n) => s + (n.capacity_bytes ?? 0), 0);
   const totalUsed = nodes.reduce((s, n) => s + (n.used_bytes ?? 0), 0);
@@ -178,17 +200,17 @@ export function AdminConsolePage() {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => {
-              setFileRefresh((revision) => revision + 1);
-              void loadAll();
-            }}
+            aria-label="Refresh"
+            disabled={loading}
+            onClick={refreshDashboard}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
           >
-            <RefreshCw className="h-3.5 w-3.5" />
+            <RefreshCw className={loading ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"} />
             <span className="hidden sm:inline">Refresh</span>
           </button>
           <button
             type="button"
+            aria-label="Register Node"
             onClick={() => setRegisterOpen(true)}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
           >
@@ -204,15 +226,20 @@ export function AdminConsolePage() {
         </div>
       ) : (
         <div className="space-y-6">
+          {telemetryFailed && (
+            <p role="alert" className="rounded-xl bg-amber-50 p-4 text-sm text-amber-700">
+              Cluster data could not be refreshed. Values may be missing or outdated. Select Refresh to retry.
+            </p>
+          )}
           {/* Top Cluster KPIs */}
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs">
               <div className="flex items-center justify-between text-xs text-slate-500">
                 <span>Backend Readiness</span>
-                <Shield className="h-4 w-4 text-emerald-600" />
+                <Shield className={apiStatus === "ready" && !telemetryFailed ? "h-4 w-4 text-emerald-600" : "h-4 w-4 text-amber-600"} />
               </div>
               <p className="mt-2 text-xl font-bold uppercase text-slate-900">
-                {apiStatus}
+                {telemetryFailed ? "Unavailable" : apiStatus}
               </p>
             </div>
             <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs">
@@ -276,15 +303,12 @@ export function AdminConsolePage() {
             <h2 className="mb-4 text-sm font-semibold text-slate-900">
               Storage Nodes
             </h2>
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr))]">
               {nodes.map((node) => {
-                const pct =
-                  node.capacity_bytes && node.capacity_bytes > 0
-                    ? Math.min(
-                        100,
-                        Math.round((node.used_bytes / node.capacity_bytes) * 100),
-                      )
-                    : 0;
+                const pct = node.capacity_bytes && node.capacity_bytes > 0
+                  ? (node.used_bytes / node.capacity_bytes) * 100 : null;
+                const percentLabel = pct === null ? "" : pct > 0 && pct < 0.01
+                  ? "<0.01%" : pct.toFixed(2) + "%";
                 return (
                   <div
                     key={node.node_id}
@@ -307,15 +331,17 @@ export function AdminConsolePage() {
                     <p className="mt-2 text-slate-500">
                       Used: {formatBytes(node.used_bytes)}
                       {node.capacity_bytes
-                        ? ` of ${formatBytes(node.capacity_bytes)}`
+                        ? ` of ${formatBytes(node.capacity_bytes)} · ${percentLabel}`
                         : ""}
                     </p>
-                    <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-100">
-                      <div
-                        className="h-full rounded-full bg-indigo-600"
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
+                    {pct !== null && (
+                      <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-100"
+                        role="meter" aria-label={node.node_name + " storage used"}
+                        aria-valuenow={Math.min(100, pct)} aria-valuetext={percentLabel}>
+                        <div className="h-full rounded-full bg-indigo-600"
+                          style={{ width: Math.min(100, pct) + "%", minWidth: pct > 0 ? 2 : 0 }} />
+                      </div>
+                    )}
                     <CapacityTrend node={node} />
                     <p className="mt-2 text-[11px] text-slate-500">
                       Heartbeat: {formatRelativeDate(node.last_heartbeat_at)}
@@ -326,7 +352,7 @@ export function AdminConsolePage() {
             </div>
           </div>
 
-          {accessToken && <IntegrityReport token={accessToken} refresh={fileRefresh} />}
+          {accessToken && <IntegrityReport token={accessToken} refresh={refresh} />}
 
           {/* Global User Files Search */}
           <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs">
@@ -339,7 +365,12 @@ export function AdminConsolePage() {
                 <input
                   type="search"
                   value={fileSearch}
-                  onChange={(e) => setFileSearch(e.target.value)}
+                  aria-label="Search all user files"
+                  onChange={(e) => {
+                    setFileState("loading");
+                    setFileOffset(0);
+                    setFileSearch(e.target.value);
+                  }}
                   placeholder="Search filename, user, or email…"
                   className="w-full rounded-xl border border-slate-200 py-1.5 pr-3 pl-9 text-xs outline-none focus:border-indigo-500"
                 />
@@ -357,7 +388,13 @@ export function AdminConsolePage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {allFiles.map((f) => (
+                  {fileState !== "ready" || !allFiles.length ? (
+                    <tr><td className="py-5 text-center text-slate-500" colSpan={5} role="status">
+                      {fileState === "loading" ? "Loading files…" : fileState === "failed"
+                        ? "Unable to load files. Select Refresh to retry."
+                        : fileSearch.trim() ? "No matching files." : "No files found."}
+                    </td></tr>
+                  ) : allFiles.map((f) => (
                     <tr key={f.file_id} className="hover:bg-slate-50/80">
                       <td className="py-2.5 pr-4 font-medium text-slate-900">
                         <button
@@ -394,6 +431,21 @@ export function AdminConsolePage() {
                 </tbody>
               </table>
             </div>
+            {fileState === "ready" && fileTotal > 0 && (
+              <div className="mt-4 flex flex-wrap items-center gap-4 text-xs text-slate-500">
+                <span role="status">{fileOffset + 1}–{fileOffset + allFiles.length} of {fileTotal} files</span>
+                {fileTotal > FILE_PAGE_SIZE && <>
+                  <button className="text-indigo-700 disabled:text-slate-400" disabled={!fileOffset}
+                    onClick={() => { setFileState("loading"); setFileOffset(fileOffset - FILE_PAGE_SIZE); }}>
+                    Previous files
+                  </button>
+                  <button className="text-indigo-700 disabled:text-slate-400" disabled={fileOffset + FILE_PAGE_SIZE >= fileTotal}
+                    onClick={() => { setFileState("loading"); setFileOffset(fileOffset + FILE_PAGE_SIZE); }}>
+                    Next files
+                  </button>
+                </>}
+              </div>
+            )}
           </div>
 
           {/* Replication Jobs & Global Audit */}
@@ -514,9 +566,10 @@ export function AdminConsolePage() {
         </div>
       )}
 
-      {accessToken && <AccountManagement accessToken={accessToken} />}
+      {accessToken && <AccountManagement accessToken={accessToken} refresh={refresh} />}
       <FileDetailsDrawer
         fileId={detailFileId}
+        onRestored={refreshDashboard}
         onClose={() => setDetailFileId(null)}
       />
     </AppShell>

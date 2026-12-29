@@ -1,3 +1,4 @@
+import { useLayoutEffect } from "react";
 import { Link, Navigate } from "react-router-dom";
 import { ArrowLeft, Layers } from "lucide-react";
 import { BrandShowcase } from "../components/BrandShowcase";
@@ -7,12 +8,16 @@ import { useAuth } from "../context/AuthContext";
 export function LoginPage() {
   const { status, user, getRedirectPath } = useAuth();
 
+  useLayoutEffect(() => {
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }, []);
+
   if (status === "authenticated" && user) {
     return <Navigate to={getRedirectPath(user.role)} replace />;
   }
 
   return (
-    <main className="relative flex min-h-screen w-full flex-col bg-[#04060c] lg:flex-row">
+    <main className="relative flex min-h-screen w-full flex-col dfms-login lg:flex-row">
       {/* Floating back-to-home bar */}
       <div className="absolute top-0 left-0 z-50 flex w-full items-center justify-between px-6 py-4 lg:px-10">
         <Link

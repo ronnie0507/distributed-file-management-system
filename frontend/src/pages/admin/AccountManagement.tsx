@@ -4,18 +4,20 @@ import { listManagedAccounts, updateManagedAccount, type ManagedAccount } from "
 
 const PAGE_SIZE = 25;
 
-export function AccountManagement({ accessToken }: { accessToken: string }) {
+export function AccountManagement({ accessToken, refresh }: { accessToken: string; refresh: number }) {
   const { pushToast } = useToast();
   const [accounts, setAccounts] = useState<ManagedAccount[]>([]);
   const [total, setTotal] = useState(0);
   const [search, setSearch] = useState("");
   const [offset, setOffset] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
     const timer = setTimeout(() => {
+      setLoading(true);
       setError(null);
       void listManagedAccounts(accessToken, search, offset)
         .then(({ items, total: count }) => {
@@ -26,10 +28,11 @@ export function AccountManagement({ accessToken }: { accessToken: string }) {
         })
         .catch((err: unknown) => {
           if (active) setError(err instanceof Error ? err.message : "Unable to load accounts.");
-        });
+        })
+        .finally(() => { if (active) setLoading(false); });
     }, 250);
     return () => { active = false; clearTimeout(timer); };
-  }, [accessToken, search, offset]);
+  }, [accessToken, search, offset, refresh]);
 
   async function update(account: ManagedAccount, changes: Parameters<typeof updateManagedAccount>[2]) {
     setBusy(account.user_id);
@@ -45,20 +48,21 @@ export function AccountManagement({ accessToken }: { accessToken: string }) {
   }
 
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white p-5">
+    <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="font-semibold text-slate-900">User management</h2>
+        <h2 className="font-semibold text-slate-900">User management {!loading && !error && <span className="text-xs text-slate-500">({total})</span>}</h2>
         <input
           aria-label="Search users"
           placeholder="Search users"
           className="rounded-lg border border-slate-200 px-3 py-2 text-sm"
           value={search}
-          onChange={(event) => { setSearch(event.currentTarget.value); setOffset(0); }}
+          onChange={(event) => { setLoading(true); setSearch(event.currentTarget.value); setOffset(0); }}
         />
       </div>
       {error && <p role="alert" className="mt-3 text-sm text-rose-700">{error}</p>}
+      {loading && <p role="status" className="mt-3 text-sm text-slate-500">Loading accounts…</p>}
       <ul className="mt-3 divide-y divide-slate-100">
-        {accounts.map((account) => (
+        {!loading && !error && accounts.map((account) => (
           <li key={account.user_id} className="flex flex-wrap items-center gap-3 py-3 text-sm">
             <div className="min-w-48 flex-1 break-all">
               <p className="font-medium text-slate-900">{account.username}</p>
@@ -91,8 +95,8 @@ export function AccountManagement({ accessToken }: { accessToken: string }) {
           </li>
         ))}
       </ul>
-      {!error && total === 0 && <p className="mt-2 text-sm text-slate-500">No accounts found.</p>}
-      {total > PAGE_SIZE && (
+      {!loading && !error && total === 0 && <p className="mt-2 text-sm text-slate-500">No accounts found.</p>}
+      {!loading && !error && total > PAGE_SIZE && (
         <div className="mt-3 flex gap-4 text-sm">
           <button type="button" className="text-indigo-700 disabled:text-slate-400" disabled={!offset} onClick={() => setOffset(offset - PAGE_SIZE)}>Previous</button>
           <button type="button" className="text-indigo-700 disabled:text-slate-400" disabled={offset + PAGE_SIZE >= total} onClick={() => setOffset(offset + PAGE_SIZE)}>Next</button>

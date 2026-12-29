@@ -81,7 +81,7 @@ export function ActivityHistoryPage() {
             </p>
           </div>
         ) : (
-          <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200/80 bg-white shadow-xs">
+          <div className="event-list divide-y divide-slate-100 rounded-2xl border border-slate-200/80 bg-white shadow-xs">
             {items.map((item) => (
               <div
                 key={item.audit_id}

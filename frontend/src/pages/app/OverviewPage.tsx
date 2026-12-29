@@ -6,10 +6,11 @@ import {
   Folder,
   HardDrive,
   Loader2,
-  UploadCloud,
+  AlertCircle,
   Users,
 } from "lucide-react";
 import { Link } from "react-router-dom";
+import { FileDetailsDrawer } from "../../components/workspace/FileDetailsDrawer";
 import { AppShell } from "../../components/workspace/AppShell";
 import { useAuth } from "../../context/AuthContext";
 import { useUploads } from "../../context/UploadContext";
@@ -35,12 +36,16 @@ export function OverviewPage() {
   const [totalFolders, setTotalFolders] = useState(0);
   const [sharedCount, setSharedCount] = useState(0);
   const [activity, setActivity] = useState<ActivityItem[]>([]);
+  const [detailId, setDetailId] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     if (!accessToken) return;
     let active = true;
     setLoading(true);
+    setFailed(false);
 
     Promise.all([
       listFiles(accessToken, {
@@ -61,6 +66,7 @@ export function OverviewPage() {
         setSharedCount(sharedRes.total);
         setActivity(actRes.items);
       })
+      .catch(() => { if (active) setFailed(true); })
       .finally(() => {
         if (active) setLoading(false);
       });
@@ -68,7 +74,7 @@ export function OverviewPage() {
     return () => {
       active = false;
     };
-  }, [accessToken, user?.user_id, uploadRevision]);
+  }, [accessToken, user?.user_id, uploadRevision, retry]);
 
   const totalBytes = useMemo(
     () => files.reduce((sum, f) => sum + f.file_size, 0),
@@ -87,16 +93,21 @@ export function OverviewPage() {
   return (
     <AppShell
       title="Workspace Overview"
-      subtitle="Real-time summary of your distributed files, folders, and activity."
+      subtitle="Your files, shared work and recent activity in one place."
     >
       {loading ? (
         <div className="flex items-center justify-center py-20 text-slate-500">
           <Loader2 className="h-6 w-6 animate-spin text-indigo-600" />
         </div>
+      ) : failed ? (
+        <div className="flex items-center gap-3 rounded-2xl bg-white p-5" role="alert">
+          <AlertCircle size={18} /> Could not load your overview.
+          <button className="text-indigo-600" onClick={() => setRetry(n => n + 1)}>Try again</button>
+        </div>
       ) : (
         <div className="space-y-6">
           {/* Metrics */}
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="metrics grid grid-cols-2 gap-3 lg:grid-cols-4">
             <Link
               to="/app/files?view=files"
               className="group rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs transition hover:-translate-y-0.5 hover:ring-1 hover:ring-indigo-300 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
@@ -122,7 +133,7 @@ export function OverviewPage() {
               className="group rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs transition hover:-translate-y-0.5 hover:ring-1 hover:ring-indigo-300 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
             >
               <div className="flex items-center justify-between text-xs font-medium text-slate-500 group-hover:text-indigo-700">
-                <span>Storage Consumed</span>
+                <span>{totalFiles > files.length ? "Latest 100 files" : "Storage used"}</span>
                 <HardDrive className="h-4 w-4 text-teal-600" />
               </div>
               <p className="mt-2 text-2xl font-bold text-slate-900">{formatBytes(totalBytes)}</p>
@@ -139,29 +150,10 @@ export function OverviewPage() {
             </Link>
           </div>
 
-          {/* Quick Upload Banner */}
-          <div className="flex flex-col items-start justify-between gap-4 rounded-2xl border border-indigo-200/70 bg-gradient-to-r from-indigo-50 via-slate-50 to-[#12374b] p-6 sm:flex-row sm:items-center">
-            <div>
-              <h2 className="text-sm font-semibold text-slate-900">
-                Upload to Distributed Storage
-              </h2>
-              <p className="mt-1 text-xs text-slate-600">
-                Files are SHA-256 verified on ingest and replicated across
-                healthy MinIO storage nodes.
-              </p>
-            </div>
-            <Link
-              to="/app/uploads"
-              className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700"
-            >
-              <UploadCloud className="h-4 w-4" />
-              Open Upload Center
-            </Link>
-          </div>
-
-          <div className="grid gap-6 lg:grid-cols-3">
+          <div className="grid items-start gap-6 lg:grid-cols-3">
+            <div className="min-w-0 space-y-6 lg:col-span-2">
             {/* Recent Uploads */}
-            <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs lg:col-span-2">
+            <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs">
               <div className="mb-4 flex items-center justify-between">
                 <h2 className="text-sm font-semibold text-slate-900">
                   Recent Uploads
@@ -175,24 +167,28 @@ export function OverviewPage() {
               </div>
               {files.length === 0 ? (
                 <p className="py-8 text-center text-xs text-slate-500">
-                  No files uploaded yet.
+                  No files yet. <Link className="text-indigo-600" to="/app/uploads">Upload your first file</Link>
                 </p>
               ) : (
                 <div className="divide-y divide-slate-100">
                   {files.slice(0, 6).map((f) => (
-                    <div
+                    <button
+                      type="button"
+                      aria-label={`View details for ${f.filename}`}
+                      onClick={() => setDetailId(f.file_id)}
                       key={f.file_id}
-                      className="flex items-center justify-between py-2.5 text-xs"
+                      className="recent-entry flex w-full text-left items-center gap-3 py-3 text-xs"
                     >
-                      <div className="min-w-0">
-                        <p className="truncate font-medium text-slate-900">
+                      <FileText className="entry-icon" />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate font-medium text-slate-900">
                           {f.filename}
-                        </p>
-                        <p className="text-[11px] text-slate-500">
+                        </span>
+                        <span className="block text-[11px] text-slate-500">
                           {formatBytes(f.file_size)} •{" "}
                           {formatRelativeDate(f.created_at)}
-                        </p>
-                      </div>
+                        </span>
+                      </span>
                       <span
                         className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                           f.availability_state === "AVAILABLE"
@@ -202,17 +198,16 @@ export function OverviewPage() {
                       >
                         {f.availability_state}
                       </span>
-                    </div>
+                    </button>
                   ))}
                 </div>
               )}
             </div>
 
-            {/* Storage By Type + Recent Activity */}
-            <div className="space-y-6">
+            {/* Storage by type */}
               <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs">
                 <h2 className="mb-3 text-sm font-semibold text-slate-900">
-                  Storage by Type
+                  Storage by type {totalFiles > files.length && "· Latest 100"}
                 </h2>
                 {typeDistribution.length === 0 ? (
                   <p className="text-xs text-slate-500">No data yet.</p>
@@ -232,7 +227,7 @@ export function OverviewPage() {
                           <div className="h-1.5 overflow-hidden rounded-full bg-slate-100">
                             <div
                               className="h-full rounded-full bg-indigo-600"
-                              style={{ width: `${Math.max(4, pct)}%` }}
+                              style={{ width: `${pct}%` }}
                             />
                           </div>
                         </div>
@@ -242,6 +237,8 @@ export function OverviewPage() {
                 )}
               </div>
 
+            </div>
+            <div className="min-w-0">
               <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs">
                 <div className="mb-3 flex items-center justify-between">
                   <h2 className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
@@ -258,7 +255,7 @@ export function OverviewPage() {
                 {activity.length === 0 ? (
                   <p className="text-xs text-slate-500">No recent activity.</p>
                 ) : (
-                  <div className="space-y-2.5">
+                  <div className="event-list space-y-2.5">
                     {activity.map((item) => (
                       <div key={item.audit_id} className="text-xs">
                         <p className="font-medium text-slate-800">
@@ -276,6 +273,11 @@ export function OverviewPage() {
           </div>
         </div>
       )}
+      <FileDetailsDrawer
+        fileId={detailId}
+        onClose={() => setDetailId(null)}
+        onRestored={() => setRetry(n => n + 1)}
+      />
     </AppShell>
   );
 }

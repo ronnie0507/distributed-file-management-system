@@ -8,6 +8,7 @@ import type { FileItem } from "../../types/dfms";
 
 export function StorageAnalyticsPage() {
   const { accessToken, user } = useAuth();
+  const [total, setTotal] = useState(0);
   const [files, setFiles] = useState<FileItem[]>([]);
   const [folderCount, setFolderCount] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -23,6 +24,7 @@ export function StorageAnalyticsPage() {
       .then(([fRes, dRes]) => {
         if (!active) return;
         setFiles(fRes.items);
+        setTotal(fRes.total);
         setFolderCount(dRes.items.length);
       })
       .finally(() => {
@@ -80,7 +82,7 @@ export function StorageAnalyticsPage() {
   return (
     <AppShell
       title="Storage Analytics"
-      subtitle="Actual storage consumption, file type distribution, and upload trends."
+      subtitle={total > files.length ? `Showing storage and trends for ${files.length} of ${total} files.` : "Explore file sizes, formats and upload trends."}
     >
       {loading ? (
         <div className="flex justify-center py-16">
@@ -100,7 +102,7 @@ export function StorageAnalyticsPage() {
         <div className="space-y-6">
           <div className="grid gap-4 sm:grid-cols-3">
             <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs">
-              <p className="text-xs text-slate-500">Total Storage Used</p>
+              <p className="text-xs text-slate-500">Storage analyzed</p>
               <p className="mt-1 text-2xl font-bold text-slate-900">
                 {formatBytes(totalBytes)}
               </p>
@@ -143,7 +145,7 @@ export function StorageAnalyticsPage() {
                       <div className="h-2 overflow-hidden rounded-full bg-slate-100">
                         <div
                           className="h-full rounded-full bg-indigo-600"
-                          style={{ width: `${Math.max(4, pct)}%` }}
+                          style={{ width: `${pct}%` }}
                         />
                       </div>
                     </div>
@@ -173,7 +175,7 @@ export function StorageAnalyticsPage() {
                       <div className="h-2 overflow-hidden rounded-full bg-slate-100">
                         <div
                           className="h-full rounded-full bg-teal-600"
-                          style={{ width: `${b.count > 0 ? Math.max(4, pct) : 0}%` }}
+                          style={{ width: `${b.count > 0 ? pct : 0}%` }}
                         />
                       </div>
                     </div>

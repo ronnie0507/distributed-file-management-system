@@ -35,7 +35,7 @@ export function SettingsPage() {
       title="Profile & Settings"
       subtitle="Manage your DFMS account details, security, and active session."
     >
-      <div className="max-w-2xl space-y-6">
+      <div className="settings-layout space-y-6">
         <div className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs">
           <div className="flex items-center gap-3">
             <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
@@ -50,18 +50,18 @@ export function SettingsPage() {
           </div>
 
           <div className="mt-5 space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-xs">
-            <div className="flex justify-between">
+            <div className="flex flex-wrap justify-between gap-2">
               <span className="text-slate-500">User ID</span>
               <span className="font-mono text-slate-800">{user?.user_id}</span>
             </div>
-            <div className="flex justify-between">
+            <div className="flex flex-wrap justify-between gap-2">
               <span className="text-slate-500">Server-Assigned Role</span>
               <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-0.5 font-semibold text-indigo-700">
                 <Shield className="h-3 w-3" />
                 {user?.role}
               </span>
             </div>
-            <div className="flex justify-between">
+            <div className="flex flex-wrap justify-between gap-2">
               <span className="text-slate-500">Identity Provider</span>
               <span className="text-slate-800">Firebase Authentication</span>
             </div>

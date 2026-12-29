@@ -1,4 +1,4 @@
-import { useRef, useSyncExternalStore } from "react";
+import { useState, useRef, useSyncExternalStore } from "react";
 import {
   motion,
   useReducedMotion,
@@ -14,11 +14,12 @@ import {
   Search,
   Activity,
   Server,
-  ArrowDown,
+  ArrowDown, Pause, Play, FileText,
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { ReplicaScene } from "../components/ReplicaScene";
+import { DataOrbit } from "../components/DataOrbit";
 import "./landing.css";
 
 const features = [
@@ -68,10 +69,10 @@ const steps = [
   ],
 ];
 const reveal = {
-  initial: { opacity: 0, y: 24 },
-  whileInView: { opacity: 1, y: 0 },
-  viewport: { once: true, amount: 0.15 },
-  transition: { duration: 0.62, ease: [0.22, 1, 0.36, 1] as const },
+  initial: { opacity: 0, y: 36, filter: "blur(10px)" },
+  whileInView: { opacity: 1, y: 0, filter: "blur(0px)" },
+  viewport: { once: false, amount: 0.09 },
+  transition: { duration: 0.85, ease: [0.22, 1, 0.36, 1] as const },
 };
 const mobile = window.matchMedia("(max-width:760px)");
 function listen(callback: () => void) {
@@ -82,11 +83,17 @@ export function LandingPage() {
   const { status, user, getRedirectPath, signOut } = useAuth();
   const signed = status === "authenticated" && user;
   const reduced = useReducedMotion();
+  const [paused, setPaused] = useState(false);
+  const entrance = (delay = 0) => reduced || paused ? {
+    initial: false as const,
+    animate: reveal.whileInView,
+    transition: { duration: 0 },
+  } : { ...reveal, transition: { ...reveal.transition, delay } };
   const compact = useSyncExternalStore(listen, () => mobile.matches);
   const story = useRef<HTMLDivElement>(null);
   const { scrollYProgress, scrollY } = useScroll({
     target: story,
-    offset: ["start start", "end end"],
+    offset: ["start 50%", "end end"],
   });
   const scene = useRef<HTMLElement>(null);
   const { scrollYProgress: inlineProgress } = useScroll({
@@ -97,10 +104,10 @@ export function LandingPage() {
     reduced ? 1 : compact ? inlineProgress.get() : scrollYProgress.get(),
   );
   const caption = useTransform(progress, (p) =>
-    p > 0.79
+    p > 0.78
       ? "SHA-256 verified"
-      : p > 0.44
-        ? Math.min(3, Math.floor((p - 0.44) * 10) + 1) + " of 3 replicas"
+      : p > 0.42
+        ? Math.min(3, Math.floor((p - 0.42) * 10) + 1) + " of 3 replicas"
         : p > 0.18
           ? "Private workspace"
           : "Atlas.pdf",
@@ -115,7 +122,7 @@ export function LandingPage() {
     </Link>
   );
   return (
-    <div className="landing">
+    <div className="landing" data-paused={paused}>
       <motion.header style={{ y: reduced ? 0 : top }}>
         <Link to="/" className="wordmark">
           <Layers /> DFMS
@@ -135,21 +142,19 @@ export function LandingPage() {
         </div>
       </motion.header>
       <main>
-        <div className="story" ref={story}>
+        <div className="opening">
           <section className="intro">
             <span className="kicker">Distributed file management</span>
             <h1>
-              Your data.
+              Your files.
               <br />
               <em>
-                Without
-                <br />
-                boundaries.
+                Everywhere.
               </em>
             </h1>
             <p>
-              Keep your files in a private workspace, verify every copy and
-              control who can access them.
+              Store files across independent nodes, verify every copy and
+              choose who can access your workspace.
             </p>
             <div className="actions">
               {action}
@@ -158,13 +163,28 @@ export function LandingPage() {
               </a>
             </div>
           </section>
-          <figure ref={scene}>
+          <div className="orbit-frame">
+            <DataOrbit paused={paused} />
+            <FileText className="core-file" strokeWidth={1.15} aria-hidden="true" />
+          </div>
+          <div className="transport">
+            <a href="#workflow"><ArrowDown size={15} /> Scroll to explore</a>
+            <span />
+            {!reduced && (
+              <button onClick={() => setPaused(!paused)} aria-label={paused ? "Play animation" : "Pause animation"}>
+                {paused ? <Play size={14} /> : <Pause size={14} />}
+              </button>
+            )}
+          </div>
+        </div>
+        <div className="story" ref={story}>
+          <motion.figure ref={scene} {...entrance()}>
             <ReplicaScene progress={progress} />
             <motion.figcaption>{caption}</motion.figcaption>
-          </figure>
+          </motion.figure>
           <div id="workflow">
             {steps.map(([title, body], i) => (
-              <motion.section key={title} {...(reduced ? {} : reveal)}>
+              <motion.section key={title} {...entrance()}>
                 <span className="kicker">How it works / 0{i + 1}</span>
                 <h2>{title}</h2>
                 <p>{body}</p>
@@ -179,19 +199,19 @@ export function LandingPage() {
           </div>
         </div>
         <section id="capabilities">
-          <span className="kicker">Capabilities</span>
-          <h2>From upload to recovery</h2>
+          <motion.span className="kicker" {...entrance()}>Capabilities</motion.span>
+          <motion.h2 {...entrance(.07)}>From upload to recovery</motion.h2>
           <div className="tiles">
-            {features.map(([Icon, title, body]) => (
-              <motion.article key={title} {...(reduced ? {} : reveal)}>
-                <Icon />
+            {features.map(([Icon, title, body], i) => (
+              <motion.article key={title} {...entrance(compact ? 0 : (i % 2) * .1)}>
+                <Icon /><span className="feature-index">0{i + 1}</span>
                 <h3>{title}</h3>
                 <p>{body}</p>
               </motion.article>
             ))}
           </div>
         </section>
-        <motion.section id="architecture" {...(reduced ? {} : reveal)}>
+        <motion.section id="architecture" {...entrance()}>
           <span className="kicker">Architecture</span>
           <h2>Where your files live</h2>
           <p>
@@ -205,12 +225,12 @@ export function LandingPage() {
             ))}
           </div>
         </motion.section>
-        <section className="close">
+        <motion.section className="close" {...entrance()}>
           <h2>Ready for your workspace?</h2>
           {action}
-        </section>
+        </motion.section>
       </main>
-      <footer>DFMS · Distributed File Management System</footer>
+      <motion.footer {...entrance()}>DFMS · Distributed File Management System</motion.footer>
     </div>
   );
 }

@@ -378,7 +378,7 @@ export function LoginFormPanel() {
                     Username
                   </label>
                   <div
-                    className={`relative flex items-center rounded-xl border bg-[#070b15]/90 transition-all duration-200 ${
+                    className={`relative flex items-center rounded-xl border bg-[#090f09]/90 transition-all duration-200 ${
                       usernameError
                         ? "border-rose-500/60 ring-2 ring-rose-500/15"
                         : focusedField === "username"
@@ -441,7 +441,7 @@ export function LoginFormPanel() {
                   Email address
                 </label>
                 <div
-                  className={`relative flex items-center rounded-xl border bg-[#070b15]/90 transition-all duration-200 ${
+                  className={`relative flex items-center rounded-xl border bg-[#090f09]/90 transition-all duration-200 ${
                     emailError
                       ? "border-rose-500/60 ring-2 ring-rose-500/15"
                       : focusedField === "email"
@@ -515,7 +515,7 @@ export function LoginFormPanel() {
                   </div>
 
                   <div
-                    className={`relative flex items-center rounded-xl border bg-[#070b15]/90 transition-all duration-200 ${
+                    className={`relative flex items-center rounded-xl border bg-[#090f09]/90 transition-all duration-200 ${
                       passwordError
                         ? "border-rose-500/60 ring-2 ring-rose-500/15"
                         : focusedField === "password"
@@ -597,7 +597,7 @@ export function LoginFormPanel() {
                     Confirm password
                   </label>
                   <div
-                    className={`relative flex items-center rounded-xl border bg-[#070b15]/90 transition-all duration-200 ${
+                    className={`relative flex items-center rounded-xl border bg-[#090f09]/90 transition-all duration-200 ${
                       confirmError
                         ? "border-rose-500/60 ring-2 ring-rose-500/15"
                         : focusedField === "confirm"
@@ -662,7 +662,7 @@ export function LoginFormPanel() {
                       onChange={(e) => setRememberMe(e.target.checked)}
                       className="peer sr-only"
                     />
-                    <span className="flex h-4 w-4 items-center justify-center rounded border border-white/20 bg-[#080d1a] transition-all peer-checked:border-violet-500 peer-checked:bg-violet-500 peer-focus-visible:ring-2 peer-focus-visible:ring-violet-400/50">
+                    <span className="flex h-4 w-4 items-center justify-center rounded border border-white/20 bg-[#101610] transition-all peer-checked:border-violet-500 peer-checked:bg-violet-500 peer-focus-visible:ring-2 peer-focus-visible:ring-violet-400/50">
                       {rememberMe && (
                         <svg
                           viewBox="0 0 12 12"

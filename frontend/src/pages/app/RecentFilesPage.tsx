@@ -91,7 +91,7 @@ export function RecentFilesPage() {
           </div>
         ) : (
           <div className="overflow-x-auto rounded-2xl border border-slate-200/80 bg-white shadow-xs">
-            <table className="w-full text-left text-xs">
+            <table className="file-list w-full text-left text-xs">
               <thead className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-semibold text-slate-500">
                 <tr>
                   <th className="px-4 py-3">File</th>

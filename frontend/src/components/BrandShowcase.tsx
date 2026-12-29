@@ -1,29 +1,14 @@
-import { motion, useMotionValue } from "framer-motion";
-import { ReplicaScene } from "./ReplicaScene";
+import { motion } from "framer-motion";
+import { DataOrbit } from "./DataOrbit";
+import { FileText } from "lucide-react";
 
 export function BrandShowcase() {
-  const complete = useMotionValue(1);
+
   return (
     <section
       aria-label="DFMS Distributed Infrastructure"
-      className="relative flex min-h-[280px] flex-col justify-between overflow-hidden border-b border-white/[0.06] bg-[#04060c] px-6 pt-16 pb-6 sm:px-10 lg:min-h-screen lg:w-[55%] lg:border-r lg:border-b-0 lg:px-14 lg:pt-20 lg:pb-12"
+      className="relative flex min-h-[280px] flex-col justify-between overflow-hidden border-b border-white/[0.06] brand-field px-6 pt-16 pb-6 sm:px-10 lg:min-h-screen lg:w-[55%] lg:border-r lg:border-b-0 lg:px-14 lg:pt-20 lg:pb-12"
     >
-      {/* Atmospheric background gradients */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute -top-32 -left-32 h-[480px] w-[480px] rounded-full bg-violet-600/15 blur-[130px]"
-      />
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute right-0 bottom-0 h-[420px] w-[420px] rounded-full bg-sky-500/10 blur-[120px]"
-      />
-      <div
-        aria-hidden="true"
-        className="dfms-noise pointer-events-none absolute inset-0 opacity-60"
-      />
-
-
-
       {/* Top brand mark */}
       <motion.div
         initial={{ opacity: 0, y: -8 }}
@@ -31,7 +16,7 @@ export function BrandShowcase() {
         transition={{ duration: 0.6, ease: [0.22, 1, 0.36, 1] }}
         className="relative z-10 flex items-center gap-3.5"
       >
-        <div className="relative flex h-10 w-10 items-center justify-center rounded-xl border border-white/15 bg-white/[0.04] shadow-[0_0_24px_rgba(139,92,246,0.28)] backdrop-blur-md">
+        <div className="relative flex h-10 w-10 items-center justify-center rounded-xl border border-white/15 bg-white/[0.04] shadow-[0_0_24px_rgba(192,255,66,0.15)] backdrop-blur-md">
           <svg
             viewBox="0 0 24 24"
             fill="none"
@@ -39,10 +24,10 @@ export function BrandShowcase() {
             aria-hidden="true"
           >
             <circle cx="12" cy="12" r="2.5" fill="currentColor" />
-            <circle cx="5" cy="6" r="1.5" stroke="#38bdf8" strokeWidth="1.5" />
+            <circle cx="5" cy="6" r="1.5" stroke="#adffde" strokeWidth="1.5" />
             <circle cx="19" cy="6" r="1.5" stroke="currentColor" strokeWidth="1.5" />
             <circle cx="5" cy="18" r="1.5" stroke="currentColor" strokeWidth="1.5" />
-            <circle cx="19" cy="18" r="1.5" stroke="#38bdf8" strokeWidth="1.5" />
+            <circle cx="19" cy="18" r="1.5" stroke="#adffde" strokeWidth="1.5" />
             <path
               d="M6.4 7.2L10 10.2M17.6 7.2L14 10.2M6.4 16.8L10 13.8M17.6 16.8L14 13.8"
               stroke="currentColor"
@@ -69,8 +54,9 @@ export function BrandShowcase() {
       </motion.div>
 
       {/* Bottom editorial headline & telemetry strip */}
-      <div className="relative mx-auto hidden w-full max-w-[min(48vh,480px)] lg:block">
-        <ReplicaScene progress={complete} />
+      <div className="relative mx-auto hidden w-full orbit-frame max-w-[min(44vh,460px)] lg:block">
+        <DataOrbit />
+        <FileText className="core-file" strokeWidth={1.15} aria-hidden="true" />
       </div>
       <div className="relative z-10 mt-10 max-w-xl lg:mt-0">
         <motion.h1
@@ -79,10 +65,10 @@ export function BrandShowcase() {
           transition={{ duration: 0.7, delay: 0.12, ease: [0.22, 1, 0.36, 1] }}
           className="text-3xl font-semibold tracking-tight text-white sm:text-4xl lg:text-5xl lg:leading-[1.12]"
         >
-          Your data.
+          Your files.
           <br />
           <span className="bg-gradient-to-r from-violet-300 via-slate-100 to-sky-300 bg-clip-text text-transparent">
-            Without boundaries.
+            Everywhere.
           </span>
         </motion.h1>
 

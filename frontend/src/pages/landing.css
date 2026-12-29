@@ -9,12 +9,13 @@ body:has(.landing) {
   }
 }
 .landing {
+  overflow: clip;
   background:
-    radial-gradient(ellipse at 74% 36%, #30377570, transparent 43%),
-    radial-gradient(ellipse at 10% 80%, #123d542e, transparent 46%), #070b16;
+    radial-gradient(ellipse at 74% 36%, #354f2450, transparent 43%),
+    radial-gradient(ellipse at 10% 80%, #19523c35, transparent 46%), #060805;
   background-attachment: fixed;
-  color: #f4f7ff;
-  --rim: 1px solid #c4daff24;
+  color: #fafbf7;
+  --rim: 1px solid #eeffdb24;
 }
 .landing :is(main, header, footer) {
   width: min(90%, 1240px);
@@ -33,19 +34,19 @@ body:has(.landing) {
 }
 .landing header {
   position: sticky;
-  top: 10px;
+  top: 18px;
   z-index: 10;
   justify-content: space-between;
-  background: #10192bc9;
+  background: #090d09bc;
   backdrop-filter: blur(24px);
   border: var(--rim);
-  border-radius: 21px;
+  border-radius: 48px;
   padding: 10px 14px 10px 24px;
   box-shadow:
     inset 0 1px #ffffff0e,
     0 18px 50px #01051138;
   font-size: 14px;
-  color: #c8d3eb;
+  color: #c8cfc5;
 }
 .landing .wordmark {
   letter-spacing: 0.16em;
@@ -55,7 +56,7 @@ body:has(.landing) {
 }
 .wordmark svg,
 .tiles svg {
-  color: #a7b4ff;
+  color: #c3fc50;
 }
 .landing a {
   gap: 10px;
@@ -66,33 +67,34 @@ body:has(.landing) {
     box-shadow 0.24s;
 }
 .landing a:hover {
-  color: #70ddf5;
+  color: #cbff62;
 }
 .landing .cta {
   display: inline-flex;
-  background: linear-gradient(115deg, #bdc7ff, #9baeff);
-  color: #08102a;
+  background: linear-gradient(115deg, #daff83, #beff37);
+  color: #101706;
   padding: 0 19px;
-  border-radius: 14px;
+  border-radius: 32px;
   font-weight: 650;
   box-shadow:
     inset 0 1px #ffffff85,
-    0 6px 28px #788aff24;
+    0 6px 28px #b7ff4615;
 }
 .landing .cta:hover {
-  color: #070b16;
+  color: #060805;
   transform: translateY(-2px);
-  box-shadow: 0 10px 32px #8da3ff45;
+  box-shadow: 0 10px 32px #b7ff4635;
 }
 .landing .cta:active {
   transform: scale(0.98);
 }
+.opening,
 .story {
   display: grid;
   grid-template-columns: 48% 52%;
-  grid-template-rows: auto auto;
+  position: relative;
 }
-.story section {
+.story section, .opening .intro {
   display: flex;
   min-height: 69svh;
   flex-direction: column;
@@ -100,11 +102,9 @@ body:has(.landing) {
   justify-content: center;
   padding: 42px 0;
 }
-.story .intro {
-  min-height: max(620px, 90svh);
-}
+
 .story figure {
-  grid-area: 1/2/3/3;
+  grid-area: 1/2/2/3;
   align-self: start;
   position: sticky;
   top: 12svh;
@@ -112,7 +112,7 @@ body:has(.landing) {
   display: grid;
   justify-items: center;
   align-content: center;
-  background: radial-gradient(ellipse closest-side, #556cc748, transparent);
+  background: radial-gradient(ellipse closest-side, #70893138, transparent);
 }
 .story svg[role] {
   width: 100%;
@@ -123,11 +123,11 @@ body:has(.landing) {
 .roles,
 .flow span {
   font-size: 14px;
-  background: #1724449e;
+  background: #162013db;
   border: var(--rim);
   padding: 10px 20px;
-  border-radius: 14px;
-  color: #c4d4ff;
+  border-radius: 32px;
+  color: #d7efbe;
 }
 .story figcaption:before {
   content: "";
@@ -135,30 +135,30 @@ body:has(.landing) {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #70ddf5;
+  background: #cbff62;
   margin-right: 10px;
-  box-shadow: 0 0 12px #70ddf5;
+  box-shadow: 0 0 12px #cbff62;
 }
 .kicker {
   font-size: 12px;
   letter-spacing: 0.17em;
   text-transform: uppercase;
-  color: #90dbf8;
+  color: #ceff74;
   font-weight: 600;
 }
 .landing h1,
 .landing h2 {
-  letter-spacing: -0.055em;
-  font-weight: 700;
+  letter-spacing: -0.065em;
+  font-weight: 550;
   line-height: 1.06;
   margin: 22px 0;
 }
 .landing h1 {
-  font-size: clamp(52px, 6.5vw, 94px);
+  font-size: clamp(52px, 6.95vw, 98px);
 }
 .landing em {
   font-style: normal;
-  background: linear-gradient(112deg, #f2f5ff, #a7b4ff 53%, #87e8ff);
+  background: linear-gradient(112deg, #f2ffe1, #d2ff78 53%, #bfff38);
   background-clip: text;
   color: transparent;
 }
@@ -169,7 +169,7 @@ body:has(.landing) {
   max-width: 470px;
   font-size: clamp(16px, 1.38vw, 20px);
   line-height: 1.68;
-  color: #b4c2da;
+  color: #b3bcaf;
 }
 .actions,
 .roles,
@@ -186,7 +186,7 @@ body:has(.landing) {
   padding-inline: 24px;
 }
 .roles span {
-  color: #91e3ff;
+  color: #cbff82;
 }
 .landing main > section {
   padding: 88px 0;
@@ -202,7 +202,7 @@ body:has(.landing) {
   border: var(--rim);
   border-radius: 26px;
   padding: 32px;
-  background: linear-gradient(145deg, #26345288, #10192bce);
+  background: linear-gradient(145deg, #29302388, #10150fce);
   box-shadow:
     inset 0 1px #ffffff10,
     0 22px 50px #03061538;
@@ -213,11 +213,11 @@ body:has(.landing) {
 .tiles article:nth-child(-n + 2) {
   grid-column: span 6;
   background:
-    radial-gradient(circle at 98% 0, #656dde45, transparent 52%), #15213bd9;
+    radial-gradient(circle at 98% 0, #9ed43536, transparent 52%), #121710d9;
 }
 .tiles article:nth-child(2) {
   background:
-    radial-gradient(circle at 98% 0, #267c9145, transparent 52%), #15213bd9;
+    radial-gradient(circle at 98% 0, #26b99135, transparent 52%), #121710d9;
 }
 .tiles h3 {
   font-size: 21px;
@@ -246,7 +246,7 @@ body:has(.landing) {
   top: 50%;
   width: 25px;
   height: 1px;
-  background: #70ddf5;
+  background: #cbff62;
 }
 .landing .close {
   text-align: center;
@@ -254,7 +254,7 @@ body:has(.landing) {
 }
 .landing footer {
   padding: 50px 0;
-  color: #b4c2da;
+  color: #b3bcaf;
   font-size: 14px;
 }
 @media (max-width: 1050px) {
@@ -288,16 +288,11 @@ body:has(.landing) {
     font-size: 13px;
     gap: 6px;
   }
-  .story {
+  .opening, .story {
     display: block;
   }
-  .story .intro {
-    min-height: 0;
-    padding: 74px 0 15px;
-  }
-  .landing h1 {
-    font-size: clamp(46px, 12vw, 68px);
-  }
+
+
   .landing .actions {
     font-size: 13px;
   }
@@ -311,7 +306,7 @@ body:has(.landing) {
     margin: 0 auto 40px;
     max-width: 440px;
   }
-  .story section {
+  .story section, .opening .intro {
     min-height: 0;
     padding: 36px 0;
   }
@@ -337,4 +332,90 @@ body:has(.landing) {
     text-align: center;
     padding: 12px 4px;
   }
+}
+
+.opening {
+  min-height: max(560px, calc(100svh - 66px));
+  align-items: center;
+  padding-bottom: 50px;
+}
+.opening .intro {
+  position: relative;
+  z-index: 1;
+}
+.kicker, .transport, .feature-index {
+  font-family: ui-monospace, monospace;
+}
+.kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+}
+.kicker::before {
+  content: "";
+  width: 27px;
+  height: 1px;
+  background: currentColor;
+}
+.opening .orbit-frame {
+  width: min(65vw, 94svh, 900px);
+  position: absolute;
+  left: 75%;
+  top: 47%;
+  transform: translate(-50%, -50%);
+}
+.transport {
+  position: absolute;
+  inset: auto 0 24px;
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  font-size: 11px;
+  color: #bec9b3;
+  text-transform: uppercase;
+  letter-spacing: .12em;
+}
+.transport span {
+  height: 1px;
+  background: #eeffdb26;
+  flex: 1;
+}
+.transport button {
+  border: var(--rim);
+  padding: 12px;
+  border-radius: 50%;
+  background: #19201999;
+}
+.transport button:hover { color: #caff50; border-color: currentColor; }
+.feature-index { float: right; color: #aebaa5; font-size: 13px; }
+.tiles svg { display: inline-block; }
+.tiles article {
+  backdrop-filter: blur(20px);
+  transition: border-color .3s, box-shadow .3s;
+}
+.tiles article:hover {
+  border-color: #cbff6955;
+  box-shadow: inset 0 1px 36px #a0ff330a;
+}
+@media (max-width: 760px) {
+  .opening .orbit-frame {
+    width: min(124%, 490px);
+    left: auto;
+    top: auto;
+    position: relative;
+    transform: none;
+    justify-self: center;
+    margin: -14px 0;
+  }
+  .opening { display: grid; grid-template-columns: 100%; padding-bottom: 66px; }
+  .opening .intro { padding: 70px 0 10px; }
+  .transport { bottom: 10px; }
+  .kicker { font-size: 10px; }
+  .landing h1 { font-size: clamp(42px,14vw,76px); }
+  .landing .actions { gap: 12px; }
+}
+@media (max-width: 380px) {
+  .landing header div { gap: 6px; }
+  .landing header { padding-inline: 8px; }
+  .landing .actions { font-size: 12px; }
 }

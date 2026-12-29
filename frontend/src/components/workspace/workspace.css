@@ -1,0 +1,256 @@
+.dfms-workspace {
+  --lime: #ccff65;
+  --color-indigo-400: #b4e866;
+  --color-indigo-500: #a4dd46;
+  --color-indigo-600: #bff75a;
+  --color-slate-300: #76836e;
+  --color-sky-50: #102825;
+  --color-sky-700: #91f5e0;
+  --color-violet-50: #292138;
+  --color-violet-700: #debdff;
+  --color-white: #fff;
+  background: radial-gradient(ellipse at 64% 0, #1d2b17, transparent 65%), #060906;
+  background-attachment: fixed;
+}
+.dfms-workspace .dfms-sidebar, .dfms-workspace header {
+  background: #0c100dec;
+  border-color: #e6ffc61a;
+}
+.dfms-workspace header { min-height: 60px; height: auto; padding: 8px 18px; gap: 8px; }
+.workspace-crumb { font-size: 14px; font-weight: 550; color: #e3e8df; }
+.workspace-actions > a, .workspace-actions button, .workspace-actions label, .motion-toggle {
+  border-radius: 30px;
+  min-height: 36px;
+}
+.motion-toggle {
+  display: grid;
+  place-items: center;
+  border: 1px solid #efffe326;
+  width: 36px;
+  color: #cfdbc5;
+}
+.motion-toggle:hover { color: var(--lime); border-color: var(--lime); }
+.dfms-workspace .dfms-sidebar nav a { min-height: 37px; font-size: 13px; }
+.dfms-workspace .dfms-sidebar nav a[aria-current] {
+  color: var(--lime);
+  background: linear-gradient(95deg, #bbff4524, #afff5d08);
+  box-shadow: inset 2px 0 var(--lime), inset 0 0 0 1px #c5ff6521;
+}
+.dfms-sidebar nav a svg { transition: transform .25s; }
+.dfms-sidebar nav a:hover svg { transform: scale(1.14) rotate(-6deg); }
+.dfms-workspace main { padding-top: 20px; }
+.workspace-banner {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  border: 1px solid #dcffbb2b;
+  background: radial-gradient(ellipse at 83% 70%, #334d1f8c, transparent 51%),
+    linear-gradient(108deg,#0f160f,#090d0a 52%,#15201a);
+  border-radius: 26px;
+  padding: 26px 32px;
+  margin-bottom: 22px;
+}
+.workspace-copy { max-width: 64%; overflow-wrap: anywhere; }
+.workspace-eyebrow {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  font: 11px ui-monospace, monospace;
+  letter-spacing: .15em;
+  color: var(--lime);
+  text-transform: uppercase;
+}
+.workspace-eyebrow::before { content: ""; background: currentColor; height: 1px; width: 21px; }
+.workspace-copy h1 {
+  font-size: clamp(30px,3vw,44px);
+  font-weight: 550;
+  line-height: 1.14;
+  letter-spacing: -.05em;
+  margin: 10px 0;
+}
+.workspace-copy h1 em {
+  font-style: normal;
+  color: var(--lime);
+}
+.workspace-copy h1 + p { font-size: 14px; line-height: 1.55; color: #bbc6b7; }
+.workspace-copy a {
+  margin-top: 21px;
+  border-radius: 30px;
+  background: var(--lime);
+  color: #101808;
+  font-size: 13px;
+  font-weight: 650;
+  padding: 11px 18px;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  transition: box-shadow .25s, transform .25s;
+}
+.workspace-copy a:hover { transform: translateY(-2px); box-shadow: 0 6px 30px #baff4429; }
+[data-page="/app"] .workspace-banner { padding-block: 36px; }
+[data-page="/app"] .workspace-copy h1 { font-size: clamp(36px,3.6vw,56px); }
+.workspace-art { position: absolute; inset: 0 0 0 43%; pointer-events: none; z-index: -1; }
+.workspace-art > svg { width: 100%; height: 100%; mask-image: linear-gradient(90deg,transparent,black 42%); }
+.workspace-emblem {
+  position: absolute;
+  top: 50%;
+  left: 67%;
+  width: 76px;
+  aspect-ratio: 1;
+  translate: -50% -50%;
+  display: grid;
+  place-items: center;
+  color: #e4ffad;
+  background: #1d3018d9;
+  border: 1px solid #edffbd69;
+  box-shadow: inset 0 1px 15px #d8ff981f, 0 0 50px #bbff412b;
+  backdrop-filter: blur(10px);
+  border-radius: 25px;
+}
+.workspace-emblem > svg { width: 44%; height: 44%; }
+.workspace-emblem .data-orbit { width: 390%; height: 390%; inset: -145%; }
+[data-page="/app"] .workspace-art > svg { opacity: .52; }
+.dfms-workspace main .rounded-2xl.bg-white {
+  background: linear-gradient(135deg,#151b14,#0e130f 85%);
+  border-color: #d7ffc322;
+  transition: border-color .22s, box-shadow .22s, translate .22s;
+}
+.dfms-workspace main :is(a,.cursor-pointer).rounded-2xl.bg-white:hover {
+  border-color: #caff5780;
+  box-shadow: inset 0 1px 30px #bbff430b, 0 8px 24px #0003;
+}
+.dfms-workspace main .text-xs { font-size: 13px; }
+.dfms-workspace main h2.text-sm { font-size: 16px; letter-spacing: -.025em; }
+.dfms-workspace main .metrics a {
+  background: radial-gradient(ellipse at top right,#bbff4512,transparent 66%),#111710;
+}
+.metrics a p { letter-spacing: -.04em; font-weight: 550; font-size: clamp(22px,2vw,32px); }
+.metrics a svg { width: 19px; height: 19px; transition: transform .35s; }
+.metrics a:hover svg { transform: translateY(-3px) rotate(8deg); }
+.entry-icon {
+  color: var(--lime);
+  padding: 9px;
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  background: #c9ff6010;
+}
+.event-list > div { position: relative; padding-left: 26px; }
+.event-list > div::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 10px;
+  width: 5px;
+  height: 5px;
+  background: #a5f2c8;
+  border-radius: 50%;
+  box-shadow: 0 0 9px #7efebc75;
+}
+.dfms-workspace main .border-dashed.bg-white {
+  background: radial-gradient(ellipse at 50% 0,#bfff4312,transparent 67%),#0e150e;
+  border-color: #baff533b;
+}
+.dfms-workspace main .border-dashed > svg:first-child { color: var(--lime); }
+.dfms-workspace[data-page="/app/uploads"] main .border-dashed:hover,
+.dfms-workspace[data-page="/app/uploads"] main .border-dashed.border-indigo-500 {
+  border-color: var(--lime);
+  box-shadow: inset 0 0 56px #bdff5015;
+}
+.dfms-workspace :is(input,select,button,a,label):focus-visible {
+  outline: 2px solid var(--lime);
+  outline-offset: 2px;
+}
+.settings-layout { overflow-wrap: anywhere; }
+@media (min-width: 1150px) {
+  .settings-layout { display: grid; grid-template-columns: 1.12fr 1fr; gap: 18px; }
+  .settings-layout > div { margin: 0; }
+}
+@keyframes transmit { to { stroke-dashoffset: -100; } }
+@keyframes drift { from { transform: translateY(-4px) rotate(-5deg); } to { transform: translateY(5px) rotate(6deg); } }
+@keyframes measure-x { from { transform: scaleX(0); } }
+@keyframes measure-y { from { transform: scaleY(0); } }
+@media (prefers-reduced-motion: no-preference) {
+  .workspace-art .signal { animation: transmit 5s linear infinite; }
+  .workspace-emblem { animation: drift 5s ease-in-out infinite alternate; }
+  .dfms-workspace main .border-dashed > svg:first-child { animation: drift 3s ease-in-out infinite alternate; }
+  .dfms-workspace main .rounded-full.h-full { animation: measure-x .75s ease-out backwards; transform-origin: left; }
+  .dfms-workspace main .rounded-t-md.bg-indigo-600 { animation: measure-y .7s ease-out backwards; transform-origin: bottom; }
+  .dfms-workspace main :is(.metrics a,tbody tr:nth-child(-n+12),.recent-entry,.event-list > div:nth-child(-n+12)) {
+    animation: arrive .38s ease-out backwards;
+  }
+  .dfms-workspace main :is(.metrics,tbody,.event-list) > :nth-child(2) { animation-delay: .055s; }
+  .dfms-workspace main :is(.metrics,tbody,.event-list) > :nth-child(3) { animation-delay: .1s; }
+  .dfms-workspace main :is(.metrics,tbody,.event-list) > :nth-child(4) { animation-delay: .15s; }
+  .dfms-workspace[data-paused="true"] :is(.signal,.workspace-emblem,main .border-dashed > svg:first-child) { animation-play-state: paused; }
+}
+@media (prefers-reduced-motion: reduce) { .motion-toggle { display: none; } }
+@media (max-width: 760px) {
+  .workspace-banner, [data-page="/app"] .workspace-banner { padding: 22px 18px; }
+  .workspace-copy { max-width: 78%; }
+  .workspace-copy h1, [data-page="/app"] .workspace-copy h1 { font-size: 29px; }
+  .workspace-copy h1 + p { font-size: 13px; }
+  .workspace-art { left: 54%; }
+  .workspace-art > svg { opacity: .45; }
+  .workspace-emblem { width: 48px; border-radius: 16px; }
+  .workspace-emblem .data-orbit { width: 280%; height: 280%; inset: -90%; }
+  .workspace-eyebrow { font-size: 9px; }
+  .dfms-workspace header { padding: 7px; }
+  .workspace-crumb { display: none; }
+  .workspace-actions { gap: 6px; }
+  .metrics a { padding: 14px; }
+  .metrics a svg { flex-shrink: 0; }
+  .dfms-workspace main .border-dashed { padding: 30px 16px; }
+  .dfms-workspace main .text-xs { font-size: 12px; }
+}
+.recent-entry:hover .entry-icon, .recent-entry:focus-visible .entry-icon {
+  color: #101908;
+  background: var(--lime);
+}
+@media (max-width: 760px) {
+  .file-list, .file-list tbody, .file-list thead { display: block; }
+  .file-list tr {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    padding: 12px 15px;
+  }
+  .file-list :is(th,td) {
+    padding: 0;
+    max-width: 100%;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .file-list td:has(input[type=checkbox]) { width: 18px; }
+  .file-list input[type=checkbox] { width: 17px; height: 17px; accent-color: var(--lime); }
+  .file-list :is(td,th).font-medium,
+  [data-page="/app/files"] .file-list :is(th,td):nth-child(2) { flex: 1 1 72%; }
+  .file-list td button { max-width: 100%; min-height: 36px; min-width: 36px; }
+  .file-list td:last-child { flex-basis: 100%; text-align: left; }
+  .file-list td:last-child > div {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    gap: 3px;
+  }
+  .file-list td:last-child button { display: inline-flex; align-items: center; justify-content: center; }
+  .file-list thead th:not(:first-child), .file-list thead:not(:has(input)) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .file-list thead th:has(input)::after { content: "Select all"; white-space: nowrap; margin-left: 10px; }
+  .file-list thead th:has(input) { width: auto; display: flex; align-items: center; }
+  [data-page="/app/trash"] .file-list td:nth-child(4)::before { content: "Deleted "; }
+  [data-page="/app/shared"] .file-list td:nth-child(2)::before { content: "From "; }
+}
+
+/* Keep the document as the scroll container for the sticky navigation. */
+html:has(.dfms-workspace), body:has(.dfms-workspace) { overflow-x: clip; }
+.dfms-workspace { scroll-padding-top: 80px; }
+.dfms-workspace[data-page="/admin"] .workspace-copy h1 { text-wrap: balance; }
+.dfms-workspace[data-page="/admin"] main :is(input, select) { max-width: 100%; }
+.dfms-workspace[data-page="/admin"] main td:first-child button { text-align: left; overflow-wrap: anywhere; }
