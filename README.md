@@ -113,17 +113,43 @@ database, message broker and object store fail independently.
 | Cascading failures | Circuit breakers, rate limiting and backpressure. |
 | Limited repair transparency | Auditable repair history and administrative monitoring. |
 
-### Repairing a replica while preserving evidence
+### Evidence-preserving self-healing compared with S3, Ceph and Swift
+
+| Feature | Amazon S3 | Ceph | OpenStack Swift | Your DFMS |
+|---|---|---|---|---|
+| Corruption detection | ✅ | ✅ | ✅ | ✅ |
+| Self-healing | ✅ | ✅ Configurable | ✅ | ✅ |
+| Preserves corrupted copies for investigation | Not publicly documented | Not standard behaviour | ✅ | ✅ |
+| Explicit audit linking damaged and repaired objects | Not publicly documented | Not standard behaviour | Unverified | ✅ |
+
+The comparison covers the public repair workflows described below and DFMS
+in independent-replica mode. A documentation gap leaves internal behaviour unknown.
+
+- **Amazon S3** checks data integrity and repairs lost redundancy. Its [data protection guide](https://docs.aws.amazon.com/AmazonS3/latest/userguide/DataDurability.html) does not describe customer access to damaged physical replicas or a repair log linking those replicas to their replacements.
+- **Ceph** marks inconsistent copies in replicated pools as missing for recovery. The [Ceph Pacific repair guide](https://docs.ceph.com/en/pacific/rados/operations/pg-repair/) describes configurable automatic repair but does not specify a quarantine or linked audit record.
+- **OpenStack Swift** [quarantines corrupt files](https://docs.openstack.org/swift/latest/overview_architecture.html#auditors) and replaces them through replication. This is an existing example of preserving damaged copies during repair.
+
+### What makes DFMS evidence-preserving self-healing different?
+
+DFMS combines three steps in one application-level workflow.
+
+1. **Preserve** — Retain the corrupted object under its original key.
+2. **Repair** — Create a replacement under a new key and verify its SHA-256 digest before switching to it.
+3. **Trace** — Record both object keys, the file version, node ID and repair job in a single `replica_repaired` audit event.
+
+An operator can use that event to find both copies and investigate the
+damage while users continue to access the repaired file. This link between
+the file's repair history and the retained bytes is the key distinction.
+
+#### Example and limits
 
 Suppose one copy of **Atlas.pdf** fails its SHA-256 check. In independent-node
 mode, the [replication worker](backend/engines/replication.py) can repair it
 from another verified copy. It writes the replacement under a new object key
 and checks the result against the version's stored digest before switching
-the replica record. The `replica_repaired` audit event links the previous
-and replacement keys to the file version, node and repair job.
+the replica record.
 
-An operator can then inspect the suspect bytes without taking the repaired
-copy out of service. Retaining the old object consumes storage and requires
+Retaining the old object consumes storage and requires
 operator review. The old object has no write protection against later changes.
 In cluster mode, MinIO manages drive-level healing internally.
 
