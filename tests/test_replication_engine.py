@@ -127,6 +127,11 @@ class ReplicationEnvironment:
         self.db.commit()
         return node
 
+    def refresh_heartbeats(self, now: datetime) -> None:
+        for node in self.nodes:
+            node.last_heartbeat_at = now
+        self.db.commit()
+
     def claim(self, now: datetime | None = None) -> UUID | None:
         job_id = self.replication.claim_next(self.db, now=now)
         self.db.commit()
@@ -499,10 +504,12 @@ def test_stale_worker_cannot_update_job_after_lease_takeover(
         now=started,
     )
     environment.db.commit()
+    restarted_at = started + timedelta(seconds=301)
+    environment.refresh_heartbeats(restarted_at)
     replacement_token = environment.replication.claim_job(
         environment.db,
         job_id=environment.job_id,
-        now=started + timedelta(seconds=301),
+        now=restarted_at,
     )
     environment.db.commit()
 
@@ -746,9 +753,11 @@ def test_expired_job_lease_is_reclaimed_after_worker_restart(
         now=started + timedelta(seconds=10),
     ) is None
     environment.db.rollback()
+    restarted_at = started + timedelta(seconds=301)
+    environment.refresh_heartbeats(restarted_at)
     restarted_claim = environment.replication.claim_next(
         environment.db,
-        now=started + timedelta(seconds=301),
+        now=restarted_at,
     )
     environment.db.commit()
 
@@ -859,9 +868,11 @@ def test_database_failure_after_copy_leaves_job_recoverable(
     )
     assert _get_job(environment, environment.job_id).status == "PROCESSING"
 
+    restarted_at = datetime.now(timezone.utc) + timedelta(seconds=301)
+    environment.refresh_heartbeats(restarted_at)
     restarted_claim = environment.replication.claim_next(
         environment.db,
-        now=datetime.now(timezone.utc) + timedelta(seconds=301),
+        now=restarted_at,
     )
     environment.db.commit()
     assert restarted_claim == environment.job_id
@@ -1033,4 +1044,36 @@ def test_cold_start_defers_replication_without_spending_attempts(replication_env
     env.db.commit()
     assert token and job.attempt_count == 1
     assert env.replication.process(env.db, job_id=job.job_id, storage=env.storage, lock_token=token, now=now)
+    assert job.status == "COMPLETED"
+
+
+def test_expired_copy_waits_for_storage_before_using_last_attempt(replication_environment):
+    env = replication_environment
+    job = _get_job(env, env.job_id)
+    started = datetime.now(timezone.utc)
+    job.max_attempts = 2
+    assert env.claim(now=started) == job.job_id
+    old_token = job.lock_token
+    previous = job.dispatch_generation
+
+    # Both the worker lease and the last storage heartbeat expired during downtime.
+    restart = started + timedelta(seconds=301)
+    assert env.replication.claim_job(env.db, job_id=job.job_id, now=restart) is None
+    env.db.commit()
+    assert job.status == "RETRY" and job.attempt_count == 1
+    assert job.lock_token is None and job.locked_until is None
+    assert env.file.work_lock_token is None and env.file.work_locked_until is None
+    assert job.dispatch_generation == previous + 1
+    due = job.available_at.replace(tzinfo=timezone.utc)
+    assert 30 <= (due - restart).total_seconds() <= 40
+    assert not env.replication.process(
+        env.db, job_id=job.job_id, storage=env.storage, lock_token=old_token, now=restart,
+    )
+
+    env.refresh_heartbeats(due)
+    assert env.claim(now=due) == job.job_id
+    assert job.attempt_count == 2 and job.lock_token != old_token
+    assert env.replication.process(
+        env.db, job_id=job.job_id, storage=env.storage, lock_token=job.lock_token, now=due,
+    )
     assert job.status == "COMPLETED"

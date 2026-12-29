@@ -38,7 +38,7 @@ Set `UPLOAD_USER_BYTE_CAPACITY` in bytes and `UPLOAD_USER_BYTE_REFILL_SECONDS` i
 
 ## Startup and overload monitoring
 
-A pending replication job with no fresh healthy storage heartbeats waits 30–40 seconds before its next outbox delivery. This wait does not claim a file lease or spend a copy attempt. After storage recovers, normal checks resume. Persistent loss of all healthy storage keeps jobs waiting, so inspect retry counts and heartbeats together. Actual copy failures, insufficient capacity and partial-node failures still have bounded retries.
+When all healthy storage heartbeats are stale or missing, replication waits 30–40 seconds before its next outbox delivery. This also applies when reclaiming an interrupted copy after its lease expires. Earlier attempts still count toward the retry limit. This wait does not claim a file lease or spend a copy attempt. After storage recovers, normal checks resume. Persistent loss of all healthy storage keeps jobs waiting, so inspect retry counts and heartbeats together. Actual copy failures, insufficient capacity and partial-node failures still have bounded retries.
 
 The admin console reads `GET /api/admin/admission` on refresh. It reports decisions by policy and outcome since the responding API process started, plus its current upload and download slot use. It is not a cluster-wide traffic total. An unavailable snapshot is not evidence of zero rejections.
 

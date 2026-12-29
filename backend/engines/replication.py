@@ -430,15 +430,17 @@ class ReplicationEngine:
             job.last_error = _FILE_LEASE_WAIT_MESSAGE
         elif (
             job.job_type == "REPLICATE"
-            and job.status in {"PENDING", "RETRY"}
             and file.deleted_at is None
             and not db.scalar(select(select(StorageNode.node_id).where(
                 StorageNode.status == "healthy",
                 StorageNode.last_heartbeat_at >= now - timedelta(seconds=self._heartbeat_ttl_seconds),
             ).exists()))
         ):
-            # Dispatch and the first leader heartbeat race on cold starts. Do not
-            # spend a copy attempt or hold a file lease while all storage is down.
+            # On restart even expired PROCESSING deliveries can beat the first
+            # heartbeat. Drop only this job's stale lease, preserving its attempts.
+            if job.lock_token is not None and file.work_lock_token == job.lock_token:
+                file.work_lock_token = None
+                file.work_locked_until = None
             wait_until = now + timedelta(seconds=30 + job.job_id.int % 11)
             job.last_error = "Waiting for a fresh healthy storage heartbeat"
         if wait_until is not None:
